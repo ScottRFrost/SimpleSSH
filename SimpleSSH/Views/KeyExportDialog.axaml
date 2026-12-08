@@ -1,0 +1,58 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SimpleSSH.Views.KeyExportDialog"
+        Title="Export SSH Key"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        SizeToContent="WidthAndHeight"
+        MinWidth="400"
+        MaxWidth="480"
+        FontFamily="{StaticResource UiFontFamily}"
+        Background="{DynamicResource SurfaceContainerBrush}">
+
+    <Border Padding="20" Background="{DynamicResource SurfaceContainerBrush}">
+        <StackPanel Spacing="12">
+            <TextBlock x:Name="KeyNameText" Classes="title-lg" />
+
+            <TextBlock Text="Choose what to export:"
+                       Classes="body-sm" />
+
+            <StackPanel Spacing="6">
+                <RadioButton x:Name="PublicKeyRadio"
+                             Content="Public Key (.pub — OpenSSH authorized_keys format)"
+                             IsChecked="True"
+                             IsCheckedChanged="OnExportTypeChanged" />
+                <RadioButton x:Name="PrivateKeyRadio"
+                             Content="Private Key (.pem — PKCS#8 / OpenSSH format)"
+                             IsCheckedChanged="OnExportTypeChanged" />
+            </StackPanel>
+
+            <StackPanel x:Name="PrivatePasswordPanel"
+                        Spacing="8"
+                        IsVisible="False">
+                <TextBlock Text="Optional export passphrase (leave blank for unencrypted PEM):"
+                           FontSize="12"
+                           TextWrapping="Wrap" />
+                <TextBox x:Name="PasswordBox"
+                         PasswordChar="●"
+                         PlaceholderText="Optional passphrase" />
+                <TextBox x:Name="ConfirmPasswordBox"
+                         PasswordChar="●"
+                         PlaceholderText="Confirm passphrase" />
+            </StackPanel>
+
+            <TextBlock x:Name="ValidationErrorText"
+                       IsVisible="False"
+                       FontSize="12"
+                       Foreground="{DynamicResource ErrorBrush}" />
+
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        Spacing="8"
+                        Margin="0,6,0,0">
+                <Button Content="Cancel" Click="OnCancelClicked" />
+                <Button Classes="accent" Content="Export..." Click="OnExportClicked" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

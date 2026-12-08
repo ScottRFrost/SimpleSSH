@@ -1,0 +1,137 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "command": "dotnet",
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/.vscode/dotnet.ps1",
+          "build",
+          "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj",
+          "-c",
+          "Debug"
+        ]
+      },
+      "type": "process",
+      "args": [
+        "build",
+        "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj",
+        "-c",
+        "Debug"
+      ],
+      "problemMatcher": "$msCompile",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "run",
+      "command": "dotnet",
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/.vscode/dotnet.ps1",
+          "run",
+          "--project",
+          "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj",
+          "-c",
+          "Debug"
+        ]
+      },
+      "type": "process",
+      "args": [
+        "run",
+        "--project",
+        "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj",
+        "-c",
+        "Debug"
+      ],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "publish-aot",
+      "command": "dotnet",
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/.vscode/dotnet.ps1",
+          "publish",
+          "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj",
+          "-c",
+          "Release"
+        ]
+      },
+      "type": "process",
+      "args": [
+        "publish",
+        "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj",
+        "-c",
+        "Release"
+      ],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "build-android",
+      "command": "dotnet",
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/.vscode/dotnet.ps1",
+          "build",
+          "${workspaceFolder}/SimpleSSH.Android/SimpleSSH.Android.csproj",
+          "-c",
+          "Debug"
+        ]
+      },
+      "type": "process",
+      "args": [
+        "build",
+        "${workspaceFolder}/SimpleSSH.Android/SimpleSSH.Android.csproj",
+        "-c",
+        "Debug"
+      ],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "clean",
+      "command": "dotnet",
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/.vscode/dotnet.ps1",
+          "clean",
+          "${workspaceFolder}/SimpleSSH.sln"
+        ]
+      },
+      "type": "process",
+      "args": [
+        "clean",
+        "${workspaceFolder}/SimpleSSH.sln"
+      ],
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}

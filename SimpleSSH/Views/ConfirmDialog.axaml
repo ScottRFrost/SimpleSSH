@@ -1,0 +1,32 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SimpleSSH.Views.ConfirmDialog"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        SizeToContent="WidthAndHeight"
+        MinWidth="360"
+        MaxWidth="480"
+        KeyDown="OnWindowKeyDown"
+        FontFamily="{StaticResource UiFontFamily}"
+        Background="{DynamicResource SurfaceContainerBrush}">
+
+    <Border Padding="20" Background="{DynamicResource SurfaceContainerBrush}">
+        <StackPanel Spacing="14">
+            <TextBlock x:Name="MessageText"
+                       TextWrapping="Wrap"
+                       FontSize="13" />
+
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        Spacing="8"
+                        Margin="0,4,0,0">
+                <Button x:Name="CancelButton"
+                        Content="Cancel"
+                        Click="OnCancelClicked" />
+                <Button x:Name="ConfirmButton"
+                        Content="Confirm"
+                        Click="OnConfirmClicked" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

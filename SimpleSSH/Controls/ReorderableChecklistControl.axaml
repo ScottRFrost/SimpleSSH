@@ -1,0 +1,125 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:SimpleSSH.Controls"
+             xmlns:models="using:SimpleSSH.Core.Models"
+             x:Class="SimpleSSH.Controls.ReorderableChecklistControl"
+             x:Name="RootControl"
+             x:DataType="controls:ReorderableChecklistControl">
+
+    <Border Background="{DynamicResource SurfaceLowBrush}"
+            BorderBrush="{DynamicResource OutlineVariantBrush}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="12">
+        <StackPanel Spacing="8">
+
+            <!-- Header with Title & All/None quick toggles -->
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                <TextBlock Grid.Column="0"
+                           Text="{Binding #RootControl.Title}"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Classes="pill"
+                        Content="All"
+                        Height="24"
+                        MinHeight="24"
+                        Padding="8,2"
+                        Click="OnSelectAllClicked" />
+                <Button Grid.Column="2"
+                        Classes="pill"
+                        Content="None"
+                        Height="24"
+                        MinHeight="24"
+                        Padding="8,2"
+                        Click="OnSelectNoneClicked" />
+            </Grid>
+
+            <!-- Scrollable, Reorderable Checklist -->
+            <ScrollViewer MaxHeight="200">
+                <ItemsControl ItemsSource="{Binding #RootControl.ItemsSource}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="4" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="models:SelectableAlgorithmItem">
+                            <Border Background="{DynamicResource SurfaceContainerBrush}"
+                                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="8,3"
+                                    DragDrop.AllowDrop="True"
+                                    PointerPressed="OnRowPointerPressed">
+
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
+                                    <CheckBox Grid.Column="0"
+                                              IsChecked="{Binding IsSelected}"
+                                              MinWidth="24"
+                                              MinHeight="24"
+                                              VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Column="1"
+                                               Classes="mono-sm"
+                                               Text="{Binding Name}"
+                                               Classes.insecure="{Binding IsInsecure}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               PointerPressed="OnItemLabelPressed" />
+
+                                    <StackPanel Grid.Column="2"
+                                                Orientation="Horizontal"
+                                                Spacing="4"
+                                                VerticalAlignment="Center">
+                                        <Border IsVisible="{Binding IsPostQuantum}"
+                                                Background="{DynamicResource SuccessContainerBrush}"
+                                                BorderBrush="{DynamicResource SuccessBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="3"
+                                                Padding="5,1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="PQ"
+                                                       FontSize="9"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource SuccessBrush}" />
+                                        </Border>
+
+                                        <Border IsVisible="{Binding IsInsecure}"
+                                                Background="{DynamicResource ErrorContainerBrush}"
+                                                BorderBrush="{DynamicResource ErrorBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="3"
+                                                Padding="5,1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="insecure"
+                                                       FontSize="9"
+                                                       Foreground="{DynamicResource OnErrorContainerBrush}" />
+                                        </Border>
+                                    </StackPanel>
+
+                                    <Button Grid.Column="3"
+                                            Classes="tab-close"
+                                            Tag="{Binding}"
+                                            Click="OnMoveUpClicked"
+                                            ToolTip.Tip="Move Up (Higher Priority)">
+                                        <PathIcon Data="{StaticResource IconArrowUpSmall}" Width="11" Height="11" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                    </Button>
+
+                                    <Button Grid.Column="4"
+                                            Classes="tab-close"
+                                            Tag="{Binding}"
+                                            Click="OnMoveDownClicked"
+                                            ToolTip.Tip="Move Down (Lower Priority)">
+                                        <PathIcon Data="{StaticResource IconArrowDownSmall}" Width="11" Height="11" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </StackPanel>
+    </Border>
+</UserControl>

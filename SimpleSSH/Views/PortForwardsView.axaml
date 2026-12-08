@@ -1,0 +1,270 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SimpleSSH.Core.ViewModels"
+             xmlns:models="using:SimpleSSH.Core.Models"
+             x:Class="SimpleSSH.Views.PortForwardsView"
+             x:Name="RootView"
+             x:DataType="vm:PortForwardsViewModel"
+             Background="{DynamicResource SurfaceBrush}">
+
+    <ScrollViewer>
+        <StackPanel MaxWidth="920"
+                    HorizontalAlignment="Stretch"
+                    Margin="28,24"
+                    Spacing="20">
+
+            <!-- Stitch Page Header -->
+            <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="0,0,0,16">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="14">
+                    <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Classes="headline-lg" Text="SSH Port Forwards" />
+                        <TextBlock Classes="body-sm" Text="{Binding SummaryText}" />
+                    </StackPanel>
+
+                    <Button Grid.Column="1"
+                            Classes="pill"
+                            VerticalAlignment="Center"
+                            Command="{Binding GoBackCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <PathIcon Data="{StaticResource IconArrowBack}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                            <TextBlock Text="Back" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Alerts -->
+            <Border IsVisible="{Binding HasError}"
+                    Background="{DynamicResource ErrorContainerBrush}"
+                    BorderBrush="{DynamicResource ErrorBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,10">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="{DynamicResource OnErrorContainerBrush}"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </Border>
+
+            <Border IsVisible="{Binding HasStatus}"
+                    Background="{DynamicResource SuccessContainerBrush}"
+                    BorderBrush="{DynamicResource SuccessBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,10">
+                <TextBlock Text="{Binding StatusMessage}"
+                           Foreground="{DynamicResource SuccessBrush}"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </Border>
+
+            <!-- Card 1: ADD PORT FORWARD RULE -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="16">
+                    <TextBlock Classes="label-sm" Text="ADD PORT FORWARD RULE" />
+
+                    <Grid ColumnDefinitions="*,200,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
+                            <TextBlock Text="Target SSH Profile" FontSize="12" FontWeight="Medium" />
+                            <ComboBox ItemsSource="{Binding AvailableProfiles}"
+                                      SelectedItem="{Binding SelectedProfile}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="models:SshConnectionProfile">
+                                        <TextBlock Text="{Binding Name}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Forward Type" FontSize="12" FontWeight="Medium" />
+                            <ComboBox ItemsSource="{Binding ForwardTypeOptions}"
+                                      SelectedItem="{Binding SelectedForwardType}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Spacing="6">
+                            <TextBlock Text="Rule Name (optional)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding RuleName}" PlaceholderText="Web App Tunnel" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1*" MinWidth="120" />
+                            <ColumnDefinition Width="110" />
+                            <ColumnDefinition Width="3*" />
+                            <ColumnDefinition Width="110" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="6">
+                            <TextBlock Text="Local Host" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding BoundHost}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Local Port" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding BoundPort}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Spacing="6" IsVisible="{Binding ShowTargetFields}">
+                            <TextBlock Text="Destination Host" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding TargetHost}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="3" Spacing="6" IsVisible="{Binding ShowTargetFields}">
+                            <TextBlock Text="Destination Port" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding TargetPort}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="0,1,0,0"
+                            Padding="0,12,0,0">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <ToggleSwitch IsChecked="{Binding AutoStart}" OnContent="" OffContent="" VerticalAlignment="Center" />
+                                <TextBlock Text="Auto-connect when SimpleSSH starts" VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <Button Grid.Column="1"
+                                    Classes="accent"
+                                    Content="Add Port Forward"
+                                    Command="{Binding AddPortForwardCommand}" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 2: CONFIGURED & ACTIVE PORT FORWARDS -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <TextBlock Classes="label-sm" Text="CONFIGURED &amp; ACTIVE PORT FORWARDS" />
+
+                    <TextBlock IsVisible="{Binding !PortForwards.Count}"
+                               Classes="body-sm"
+                               Text="No SSH port forward rules configured yet. Add one above to attach a Local (-L), Remote (-R), or Dynamic SOCKS (-D) tunnel to a profile."
+                               TextWrapping="Wrap"
+                               Padding="2,6" />
+
+                    <ItemsControl ItemsSource="{Binding PortForwards}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="10" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="models:SshPortForwardRule">
+                                <Border Classes="fluent-item" Padding="14,12">
+                                    <StackPanel Spacing="8">
+
+                                        <!-- Row 0: Name / Type / Profile Badges + Uniform-Height Action Buttons -->
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                            <Grid Grid.Column="0"
+                                                  ColumnDefinitions="Auto,*,Auto,Auto"
+                                                  ColumnSpacing="8"
+                                                  HorizontalAlignment="Left"
+                                                  VerticalAlignment="Center">
+                                                <Border Grid.Column="0"
+                                                        Width="9"
+                                                        Height="9"
+                                                        CornerRadius="5"
+                                                        Background="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}"
+                                                        VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="1"
+                                                           Classes="title-md"
+                                                           Text="{Binding Name}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                                <Border Grid.Column="2"
+                                                        Height="24"
+                                                        Background="{DynamicResource SurfaceContainerBrush}"
+                                                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="8,0"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding TypeBadge}"
+                                                               FontFamily="{StaticResource MonoFontFamily}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource PrimaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                </Border>
+                                                <Border Grid.Column="3"
+                                                        Height="24"
+                                                        Background="{DynamicResource SurfaceContainerBrush}"
+                                                        BorderBrush="{Binding ConnectionBadgeColor, Converter={StaticResource HexBrushConverter}}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="8,0"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding ProfileName}"
+                                                               FontSize="11"
+                                                               Foreground="{Binding ConnectionBadgeColor, Converter={StaticResource HexBrushConverter}}"
+                                                               VerticalAlignment="Center" />
+                                                </Border>
+                                            </Grid>
+
+                                            <!-- Rule Actions (matched 24px height & vertical alignment) -->
+                                            <StackPanel Grid.Column="1"
+                                                        Orientation="Horizontal"
+                                                        Spacing="6"
+                                                        VerticalAlignment="Center">
+                                                <Button Classes="pill"
+                                                        Height="24"
+                                                        MinHeight="24"
+                                                        Padding="10,0"
+                                                        FontSize="11"
+                                                        Content="{Binding ToggleButtonText}"
+                                                        Command="{Binding #RootView.((vm:PortForwardsViewModel)DataContext).TogglePortForwardCommand}"
+                                                        CommandParameter="{Binding}" />
+                                                <Button Classes="pill"
+                                                        Classes.active-toggle="{Binding AutoStart}"
+                                                        Height="24"
+                                                        MinHeight="24"
+                                                        Padding="10,0"
+                                                        FontSize="11"
+                                                        Content="{Binding AutoStartButtonText}"
+                                                        ToolTip.Tip="Toggle auto-connect when SimpleSSH starts"
+                                                        Command="{Binding #RootView.((vm:PortForwardsViewModel)DataContext).ToggleAutoStartCommand}"
+                                                        CommandParameter="{Binding}" />
+                                                <Button Classes="pill danger"
+                                                        Height="24"
+                                                        MinHeight="24"
+                                                        Padding="10,0"
+                                                        FontSize="11"
+                                                        Content="Delete"
+                                                        ToolTip.Tip="Delete Port Forward"
+                                                        Command="{Binding #RootView.((vm:PortForwardsViewModel)DataContext).DeletePortForwardCommand}"
+                                                        CommandParameter="{Binding}" />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <!-- Row 1: Hostnames / CLI / Status (full card width so long hostnames never sit under buttons) -->
+                                        <WrapPanel Orientation="Horizontal">
+                                            <TextBlock Classes="mono-sm"
+                                                       Text="{Binding MappingSummary}"
+                                                       Foreground="{DynamicResource OnSurfaceBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,14,2" />
+                                            <TextBlock Classes="mono-sm"
+                                                       Text="{Binding CliEquivalent}"
+                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,14,2" />
+                                            <TextBlock Classes="mono-sm"
+                                                       Text="{Binding StatusText, StringFormat='[{0}]'}"
+                                                       Foreground="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}"
+                                                       Margin="0,0,0,2" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

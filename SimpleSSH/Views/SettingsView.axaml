@@ -1,0 +1,472 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SimpleSSH.Core.ViewModels"
+             xmlns:models="using:SimpleSSH.Core.Models"
+             xmlns:controls="using:SimpleSSH.Controls"
+             x:Class="SimpleSSH.Views.SettingsView"
+             x:Name="RootSettingsView"
+             x:DataType="vm:SettingsViewModel"
+             Background="{DynamicResource SurfaceBrush}">
+
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel MaxWidth="1680"
+                    HorizontalAlignment="Stretch"
+                    Margin="28,24"
+                    Spacing="20">
+
+            <!-- Stitch Page Header -->
+            <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="0,0,0,16">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0"
+                               Classes="headline-lg"
+                               Text="Application Settings"
+                               VerticalAlignment="Center" />
+
+                    <Button Grid.Column="1"
+                            Classes="pill"
+                            VerticalAlignment="Center"
+                            Command="{Binding GoBackCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <PathIcon Data="{StaticResource IconArrowBack}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                            <TextBlock Text="Back" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Grid.Column="2"
+                            Classes="accent"
+                            Content="Save Settings"
+                            Command="{Binding SaveSettingsCommand}" />
+                </Grid>
+            </Border>
+
+            <!-- Alerts -->
+            <Border IsVisible="{Binding HasError}"
+                    Background="{DynamicResource ErrorContainerBrush}"
+                    BorderBrush="{DynamicResource ErrorBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,10">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="{DynamicResource OnErrorContainerBrush}"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </Border>
+
+            <Border IsVisible="{Binding HasStatus}"
+                    Background="{DynamicResource SuccessContainerBrush}"
+                    BorderBrush="{DynamicResource SuccessBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,10">
+                <TextBlock Text="{Binding StatusMessage}"
+                           Foreground="{DynamicResource SuccessBrush}"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </Border>
+
+            <!-- Responsive Multi-Column Masonry Settings Cards -->
+            <controls:MasonryPanel MinColumnWidth="440"
+                                   MaxColumns="3"
+                                   ColumnSpacing="18"
+                                   RowSpacing="18">
+
+            <!-- Card 1: Appearance & VS Code-Style Color Themes -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <PathIcon Data="{StaticResource IconPalette}" Width="15" Height="15" Foreground="{DynamicResource PrimaryBrush}" />
+                                <TextBlock Classes="label-sm" Text="APPEARANCE &amp; COLOR THEME" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <TextBlock Classes="body-sm"
+                                       Text="Choose a Fluent, light, or developer editor color theme (live-applied to both UI and terminal palette)."
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Border Grid.Column="1"
+                                Background="{DynamicResource SurfaceHighBrush}"
+                                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="8,4"
+                                VerticalAlignment="Center">
+                            <TextBlock Classes="mono-sm"
+                                       Text="{Binding SelectedTheme.Name}"
+                                       Foreground="{DynamicResource PrimaryBrush}" />
+                        </Border>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding ThemeOptions}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ThemeSwatchItem">
+                                <Border Classes="theme-card"
+                                        Classes.selected="{Binding IsSelected}"
+                                        Width="190"
+                                        Margin="0,0,8,8"
+                                        PointerPressed="OnThemeCardPointerPressed">
+                                    <StackPanel Spacing="8">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBlock Grid.Column="0"
+                                                       Classes="title-md"
+                                                       Text="{Binding Theme.Name}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <PathIcon Data="{StaticResource IconCheck}"
+                                                          IsVisible="{Binding IsSelected}"
+                                                          Width="14"
+                                                          Height="14"
+                                                          Foreground="{DynamicResource PrimaryBrush}" />
+                                                <Border Background="{DynamicResource SurfaceContainerBrush}"
+                                                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,1">
+                                                    <TextBlock Text="{Binding Theme.ModeBadge}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                </Border>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <!-- Palette Preview Dots -->
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Border Width="18" Height="18" CornerRadius="4" BorderBrush="{DynamicResource OutlineVariantBrush}" BorderThickness="1"
+                                                    Background="{Binding Theme.SwatchBg, Converter={StaticResource HexBrushConverter}}" />
+                                            <Border Width="18" Height="18" CornerRadius="4" BorderBrush="{DynamicResource OutlineVariantBrush}" BorderThickness="1"
+                                                    Background="{Binding Theme.SwatchSurface, Converter={StaticResource HexBrushConverter}}" />
+                                            <Border Width="18" Height="18" CornerRadius="4"
+                                                    Background="{Binding Theme.SwatchAccent, Converter={StaticResource HexBrushConverter}}" />
+                                            <Border Width="18" Height="18" CornerRadius="4"
+                                                    Background="{Binding Theme.SwatchSuccess, Converter={StaticResource HexBrushConverter}}" />
+                                            <Border Width="18" Height="18" CornerRadius="4"
+                                                    Background="{Binding Theme.SwatchError, Converter={StaticResource HexBrushConverter}}" />
+                                        </StackPanel>
+
+                                        <TextBlock FontSize="11"
+                                                   Text="{Binding Theme.Description}"
+                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 2: PROFILE STORAGE LOCATION, ENCRYPTION & SFTP SYNC -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="label-sm" Text="PROFILE STORAGE LOCATION &amp; ENCRYPTION" />
+                        <TextBlock Classes="body-sm"
+                                   Text="Configure the JSON file path where SSH connection profiles and managed keys are saved. Set an optional password to encrypt the file with AES-256-GCM (PBKDF2-HMAC-SHA512)."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Profiles File Path" FontSize="12" FontWeight="Medium" />
+                        <TextBox Text="{Binding ProfilesFilePath}"
+                                 FontFamily="{StaticResource MonoFontFamily}" />
+                    </StackPanel>
+
+                    <WrapPanel Orientation="Horizontal">
+                        <Button Classes="pill" Content="Choose Folder..." Command="{Binding BrowseFolderCommand}" Margin="0,0,8,8" />
+                        <Button Classes="pill" Content="Pick Existing File..." Command="{Binding PickExistingFileCommand}" Margin="0,0,8,8" />
+                        <Button Classes="pill" Content="Reset Default" Command="{Binding ResetDefaultPathCommand}" Margin="0,0,8,8" />
+                        <Button Classes="pill" Content="Reload Profiles" Command="{Binding ReloadProfilesNowCommand}" Margin="0,0,8,8" />
+                    </WrapPanel>
+
+                    <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="0,1"
+                            Padding="0,10">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0"
+                                       Text="Copy current profiles to the new file path when saving a changed location"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding CopyExistingProfilesOnMove}" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Storage Encryption -->
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="Storage Encryption Status" FontSize="12" FontWeight="SemiBold" />
+                            <TextBlock Classes="mono-sm"
+                                       Text="{Binding EncryptionStatusText}"
+                                       Foreground="{DynamicResource PrimaryBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Classes="accent"
+                                IsVisible="{Binding IsStorageLocked}"
+                                Content="Unlock..."
+                                Command="{Binding UnlockStorageCommand}" />
+                        <Button Grid.Column="2"
+                                Classes="danger"
+                                IsVisible="{Binding CanRemoveEncryption}"
+                                Content="Remove Encryption"
+                                Command="{Binding RemoveEncryptionCommand}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
+                            <TextBlock Text="Encryption Password (optional — set or change on Save)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding StoragePassword}"
+                                     PasswordChar="●"
+                                     PlaceholderText="Leave blank to keep existing state" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Confirm Password" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding ConfirmStoragePassword}"
+                                     PasswordChar="●"
+                                     PlaceholderText="Re-enter password" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Classes="mono-sm"
+                               Text="{Binding DefaultProfilesFilePath, StringFormat='Default path: {0}'}"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+
+                    <!-- SFTP Profile Sync (Kept inside Settings) -->
+                    <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="0,1,0,0"
+                            Padding="0,14,0,0">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="Sync Profile via SFTP" FontSize="13" FontWeight="SemiBold" />
+                                    <TextBlock Classes="body-sm"
+                                               Text="Synchronize your profiles and managed SSH keys with a configured SSH host over SFTP."
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding ProfileSyncEnabled}" OnContent="" OffContent="" />
+                            </Grid>
+
+                            <StackPanel Spacing="12" IsVisible="{Binding ProfileSyncEnabled}">
+                                <Border IsVisible="{Binding ShowEncryptionSyncRecommendation}"
+                                        Background="{DynamicResource SurfaceLowBrush}"
+                                        BorderBrush="{DynamicResource WarningBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="12,10">
+                                    <TextBlock Text="Recommendation: Set a Profile Storage Encryption password above when syncing over SFTP so stored passwords, TOTP seeds, and private keys stay end-to-end encrypted on the remote host. (Not required.)"
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               Foreground="{DynamicResource WarningBrush}" />
+                                </Border>
+
+                                <Border IsVisible="{Binding ShowEncryptionSyncConfirmed}"
+                                        Background="{DynamicResource SuccessContainerBrush}"
+                                        BorderBrush="{DynamicResource SuccessBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,8">
+                                    <TextBlock Text="Storage encryption is active — synced remote profile files are AES-256-GCM encrypted."
+                                               FontSize="11"
+                                               TextWrapping="Wrap"
+                                               Foreground="{DynamicResource SuccessBrush}" />
+                                </Border>
+
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                                    <StackPanel Grid.Column="0" Spacing="6">
+                                        <TextBlock Text="Configured SSH Host for Sync" FontSize="12" FontWeight="Medium" />
+                                        <ComboBox ItemsSource="{Binding AvailableSyncProfiles}"
+                                                  SelectedItem="{Binding SelectedSyncProfile}"
+                                                  PlaceholderText="Select an SSH profile...">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate x:DataType="models:SshConnectionProfile">
+                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                        <TextBlock Grid.Column="0"
+                                                                   Text="{Binding Name}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="1"
+                                                                   Classes="mono-sm"
+                                                                   Text="{Binding DisplayEndpoint}"
+                                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                                   VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Spacing="6">
+                                        <TextBlock Text="Remote Sync File Name / Path" FontSize="12" FontWeight="Medium" />
+                                        <TextBox Text="{Binding ProfileSyncRemotePath}"
+                                                 FontFamily="{StaticResource MonoFontFamily}"
+                                                 PlaceholderText="simplessh-profiles.json" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <TextBlock Grid.Column="0"
+                                               Text="Auto-sync profiles on application startup"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center" />
+                                    <ToggleSwitch Grid.Column="1" IsChecked="{Binding ProfileSyncAutoOnStartup}" OnContent="" OffContent="" />
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button Classes="accent"
+                                            Content="Sync Now"
+                                            IsEnabled="{Binding CanSyncProfilesNow}"
+                                            Command="{Binding SyncProfilesNowCommand}" />
+                                    <ProgressBar IsIndeterminate="True"
+                                                 IsVisible="{Binding IsSyncingProfiles}"
+                                                 Width="96"
+                                                 Height="4"
+                                                 Foreground="{DynamicResource PrimaryBrush}"
+                                                 VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 3: LOCAL TERMINAL -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="label-sm" Text="LOCAL TERMINAL" />
+                        <TextBlock Classes="body-sm"
+                                   Text="Configure the shell launched when selecting Local Shell from the profiles list."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="3*,2*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
+                            <TextBlock Text="Local Shell Executable" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding LocalShellCommand}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     PlaceholderText="powershell.exe / /bin/bash / /bin/zsh" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Arguments (optional)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding LocalShellArguments}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     PlaceholderText="e.g. -NoLogo" />
+                        </StackPanel>
+                    </Grid>
+
+                    <WrapPanel Orientation="Horizontal">
+                        <Button Classes="pill" Content="Browse Shell..." Command="{Binding BrowseLocalShellCommand}" Margin="0,0,8,0" />
+                        <Button Classes="pill" Content="Reset OS Default" Command="{Binding ResetDefaultLocalShellCommand}" />
+                    </WrapPanel>
+
+                    <TextBlock Classes="mono-sm"
+                               Text="{Binding DefaultLocalShellCommand, StringFormat='OS Default: {0}'}"
+                               Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Card 4: SEGMENTED SFTP DOWNLOADS -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="label-sm" Text="SEGMENTED SFTP DOWNLOADS" />
+                        <TextBlock Classes="body-sm"
+                                   Text="Download large remote files concurrently in byte-range segments (similar to lftp pget) and automatically reassemble and size-verify them locally."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0"
+                                   Text="Enable segmented SFTP downloads"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding SegmentedSftpDownloadsEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <StackPanel Spacing="12" IsVisible="{Binding SegmentedSftpDownloadsEnabled}">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Automatically use segmented downloads for files over"
+                                       VerticalAlignment="Center"
+                                       Margin="0,4,10,4" />
+                            <TextBox Width="84"
+                                     Text="{Binding SegmentedSftpMinFileSizeMb}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     VerticalAlignment="Center"
+                                     Margin="0,4,8,4" />
+                            <TextBlock Text="MB"
+                                       VerticalAlignment="Center"
+                                       Margin="0,4,0,4" />
+                        </WrapPanel>
+
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBox Width="84"
+                                     Text="{Binding SegmentedSftpSegmentCount}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     VerticalAlignment="Center"
+                                     Margin="0,4,10,4" />
+                            <TextBlock Text="number of segments to use per file"
+                                       VerticalAlignment="Center"
+                                       Margin="0,4,0,4" />
+                        </WrapPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 5: DEFAULT SESSION & TERMINAL PREFERENCES -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <TextBlock Classes="label-sm" Text="DEFAULT SESSION &amp; TERMINAL PREFERENCES" />
+
+                    <Grid ColumnDefinitions="*,Auto"
+                          ColumnSpacing="12"
+                          IsVisible="{Binding IsTraySupported}">
+                        <TextBlock Grid.Column="0"
+                                   Text="Minimize to system tray"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding MinimizeToTray}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0"
+                                   Text="Auto-connect enabled port forwards on application startup"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoStartPortForwardsOnConnect}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
+                            <TextBlock Text="Default Connect Timeout (seconds)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding DefaultTimeoutSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Default Keep-Alive Interval (seconds)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding DefaultKeepAliveSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
+                            <TextBlock Text="Default Terminal Columns" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding DefaultColumns}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Default Terminal Rows" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding DefaultRows}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+            </controls:MasonryPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

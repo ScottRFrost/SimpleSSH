@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SimpleSSH.Views.AuthPromptDialog"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        SizeToContent="WidthAndHeight"
+        MinWidth="380"
+        MaxWidth="480"
+        FontFamily="{StaticResource UiFontFamily}"
+        Background="{DynamicResource SurfaceContainerBrush}">
+
+    <Border Padding="20" Background="{DynamicResource SurfaceContainerBrush}">
+        <StackPanel Spacing="10">
+            <TextBlock x:Name="EndpointText"
+                       Classes="mono-sm"
+                       Foreground="{DynamicResource PrimaryBrush}" />
+
+            <TextBlock x:Name="InstructionText"
+                       IsVisible="False"
+                       TextWrapping="Wrap"
+                       Classes="body-sm" />
+
+            <TextBlock x:Name="PromptLabelText"
+                       TextWrapping="Wrap"
+                       FontSize="13" />
+
+            <TextBox x:Name="InputBox"
+                     KeyDown="OnInputKeyDown" />
+
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        Spacing="8"
+                        Margin="0,8,0,0">
+                <Button Content="Cancel" Click="OnCancelClicked" />
+                <Button x:Name="SubmitButton"
+                        Classes="accent"
+                        Content="Submit"
+                        Click="OnSubmitClicked" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

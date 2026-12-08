@@ -1,0 +1,198 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SimpleSSH.Core.ViewModels"
+             xmlns:models="using:SimpleSSH.Core.Models"
+             x:Class="SimpleSSH.Views.KeyManagerView"
+             x:Name="RootKeyManagerView"
+             x:DataType="vm:KeyManagerViewModel"
+             Background="{DynamicResource SurfaceBrush}">
+
+    <ScrollViewer>
+        <StackPanel MaxWidth="920"
+                    HorizontalAlignment="Stretch"
+                    Margin="28,24"
+                    Spacing="20">
+
+            <!-- Stitch Page Header -->
+            <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="0,0,0,16">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                    <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Classes="headline-lg" Text="Key Manager" />
+                        <TextBlock Classes="body-sm" Text="{Binding SummaryText}" />
+                    </StackPanel>
+
+                    <Button Grid.Column="1"
+                            Classes="pill"
+                            VerticalAlignment="Center"
+                            Command="{Binding GoBackCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <PathIcon Data="{StaticResource IconArrowBack}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                            <TextBlock Text="Back" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Alerts -->
+            <Border IsVisible="{Binding HasError}"
+                    Background="{DynamicResource ErrorContainerBrush}"
+                    BorderBrush="{DynamicResource ErrorBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,10">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="{DynamicResource OnErrorContainerBrush}"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </Border>
+
+            <Border IsVisible="{Binding HasStatus}"
+                    Background="{DynamicResource SuccessContainerBrush}"
+                    BorderBrush="{DynamicResource SuccessBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,10">
+                <TextBlock Text="{Binding StatusMessage}"
+                           Foreground="{DynamicResource SuccessBrush}"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+            </Border>
+
+            <!-- Locked Storage Banner -->
+            <Border IsVisible="{Binding IsStorageLocked}"
+                    Background="{DynamicResource SurfaceContainerBrush}"
+                    BorderBrush="{DynamicResource WarningBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,12">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <PathIcon Data="{StaticResource IconLock}" Width="15" Height="15" Foreground="{DynamicResource WarningBrush}" />
+                        <TextBlock Text="Encrypted profile storage is locked. Unlock it to create, import, or use managed SSH keys."
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource WarningBrush}" />
+                    </StackPanel>
+                    <Button Grid.Column="1"
+                            Classes="accent"
+                            MinHeight="32"
+                            Content="Unlock..."
+                            Command="{Binding UnlockStorageCommand}" />
+                </Grid>
+            </Border>
+
+            <!-- Card 1: CREATE OR IMPORT SSH KEY -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="label-sm" Text="CREATE OR IMPORT SSH KEY" />
+                            <TextBlock Classes="body-sm"
+                                       Text="Create post-quantum or classical SSH keys, or import existing *.bpk, *.ppk, or *.pem private keys."
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Classes="pill"
+                                Content="Import Key (*.bpk, *.ppk, *.pem)..."
+                                Command="{Binding ImportKeyCommand}"
+                                VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,240,Auto" ColumnSpacing="10">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding NewKeyName}"
+                                 PlaceholderText="New key name (e.g. prod-ed25519)" />
+                        <ComboBox Grid.Column="1"
+                                  ItemsSource="{Binding KeyTypeOptions}"
+                                  SelectedItem="{Binding SelectedKeyType}" />
+                        <Button Grid.Column="2"
+                                Classes="accent"
+                                Content="+ Create Key"
+                                Command="{Binding CreateKeyCommand}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 2: MANAGED SSH KEYS -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <TextBlock Classes="label-sm" Text="MANAGED SSH KEYS" />
+
+                    <TextBlock IsVisible="{Binding !ManagedKeys.Count}"
+                               Classes="body-sm"
+                               Text="No managed SSH keys yet. Create a new key above or import an existing *.bpk, *.ppk, or *.pem file."
+                               TextWrapping="Wrap"
+                               Padding="2,6" />
+
+                    <ItemsControl ItemsSource="{Binding ManagedKeys}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="10" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="models:ManagedSshKey">
+                                <Border Classes="fluent-item" Padding="14,12">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                        <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Classes="title-md"
+                                                           Text="{Binding Name}"
+                                                           VerticalAlignment="Center" />
+                                                <Border Background="{DynamicResource SurfaceContainerBrush}"
+                                                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,2">
+                                                    <TextBlock Classes="mono-sm"
+                                                               FontSize="11"
+                                                               Text="{Binding AlgorithmDisplay}"
+                                                               Foreground="{DynamicResource PrimaryBrush}" />
+                                                </Border>
+                                                <Border IsVisible="{Binding IsPostQuantum}"
+                                                        Background="{DynamicResource SuccessContainerBrush}"
+                                                        BorderBrush="{DynamicResource SuccessBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,2"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="PQ"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource SuccessBrush}" />
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Classes="mono-sm"
+                                                       Text="{Binding Fingerprint}"
+                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Button Classes="pill"
+                                                    Content="Copy Public Key"
+                                                    Command="{Binding #RootKeyManagerView.((vm:KeyManagerViewModel)DataContext).CopyPublicKeyCommand}"
+                                                    CommandParameter="{Binding}" />
+                                            <Button Classes="pill"
+                                                    Content="Export..."
+                                                    Command="{Binding #RootKeyManagerView.((vm:KeyManagerViewModel)DataContext).ExportKeyCommand}"
+                                                    CommandParameter="{Binding}" />
+                                            <Button Classes="tab-close"
+                                                    ToolTip.Tip="Delete SSH Key"
+                                                    Command="{Binding #RootKeyManagerView.((vm:KeyManagerViewModel)DataContext).DeleteKeyCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <PathIcon Data="{StaticResource IconClose}" Width="12" Height="12" Foreground="{DynamicResource ErrorBrush}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

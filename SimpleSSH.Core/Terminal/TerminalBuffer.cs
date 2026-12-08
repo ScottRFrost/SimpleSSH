@@ -1,0 +1,1938 @@
+using System.Globalization;
+using System.Text;
+
+namespace SimpleSSH.Core.Terminal;
+
+/// <summary>
+/// Thread-safe immutable snapshot of the visible terminal grid for hardware-accelerated rendering.
+/// </summary>
+public sealed record TerminalRenderSnapshot(
+    int Columns,
+    int Rows,
+    TerminalCell[] Cells,
+    int CursorRow,
+    int CursorCol,
+    bool CursorVisible,
+    bool IsAlternateScreen,
+    int ScrollbackCount,
+    int ScrollOffset);
+
+public sealed record TerminalPromptContext(
+    bool IsAlternateScreen,
+    int CursorRow,
+    int CursorCol,
+    string CurrentRowText,
+    string[] PreviousNonEmptyRows);
+
+/// <summary>
+/// Stateful VT100 / xterm-256color / 24-bit TrueColor terminal emulator with scrollback and alternate screen support.
+/// </summary>
+public sealed class TerminalBuffer
+{
+    public const int MaxScrollbackLines = 2000;
+
+    private readonly Lock _sync = new();
+    private readonly List<TerminalCell[]> _scrollback = [];
+
+    private TerminalCell[][] _mainScreen;
+    private TerminalCell[][] _altScreen;
+    private bool _inAltScreen;
+
+    private int _columns = 120;
+    private int _rows = 30;
+    private int _cursorRow;
+    private int _cursorCol;
+    private bool _pendingWrap;
+
+    private int _scrollTop;
+    private int _scrollBottom = 29;
+
+    private CellAttributes _currentAttr = CellAttributes.Default;
+
+    // Saved cursor state for main and alternate screens (ESC 7/8, CSI s/u, ?1048)
+    private int _savedMainRow;
+    private int _savedMainCol;
+    private CellAttributes _savedMainAttr = CellAttributes.Default;
+    private int _savedAltRow;
+    private int _savedAltCol;
+    private CellAttributes _savedAltAttr = CellAttributes.Default;
+
+    // Terminal modes
+    private bool _cursorVisible = true;
+    private bool _autoWrap = true;
+    private bool _originMode;
+    private bool _applicationCursorKeys;
+    private bool _bracketedPasteMode;
+    private bool _mouse1000;
+    private bool _mouse1002;
+    private bool _mouse1003;
+    private bool _sgrMouseMode;
+
+    // GL/GR DEC line-drawing character sets
+    private char _g0Charset = 'B';
+    private char _g1Charset = 'B';
+    private bool _useG1;
+
+    // Parser state machine
+    private enum ParseState
+    {
+        Ground,
+        Escape,
+        EscapeIntermediate,
+        CsiEntry,
+        OscString,
+        DcsString
+    }
+
+    private ParseState _state = ParseState.Ground;
+    private readonly StringBuilder _seqBuffer = new(64);
+    private char _escapeIntermediate;
+    private bool _stringSawEsc;
+    private char? _pendingHighSurrogate;
+    private int _lastGraphicCodePoint = ' ';
+
+    public event Action<string>? ResponseGenerated;
+
+    public TerminalBuffer()
+    {
+        _mainScreen = AllocateGrid(_rows, _columns);
+        _altScreen = AllocateGrid(_rows, _columns);
+    }
+
+    public bool IsAlternateScreen
+    {
+        get { lock (_sync) return _inAltScreen; }
+    }
+
+    public bool ApplicationCursorKeys
+    {
+        get { lock (_sync) return _applicationCursorKeys; }
+    }
+
+    public bool BracketedPasteMode
+    {
+        get { lock (_sync) return _bracketedPasteMode; }
+    }
+
+    public int MouseTrackingMode
+    {
+        get { lock (_sync) return _mouse1003 ? 1003 : _mouse1002 ? 1002 : _mouse1000 ? 1000 : 0; }
+    }
+
+    public bool SgrMouseMode
+    {
+        get { lock (_sync) return _sgrMouseMode; }
+    }
+
+    public int Columns
+    {
+        get { lock (_sync) return _columns; }
+    }
+
+    public int Rows
+    {
+        get { lock (_sync) return _rows; }
+    }
+
+    public int ScrollbackCount
+    {
+        get { lock (_sync) return _inAltScreen ? 0 : _scrollback.Count; }
+    }
+
+    public void Resize(int columns, int rows)
+    {
+        lock (_sync)
+        {
+            var newCols = Math.Clamp(columns, 1, 500);
+            var newRows = Math.Clamp(rows, 1, 200);
+            if (newCols == _columns && newRows == _rows)
+            {
+                return;
+            }
+
+            _mainScreen = ResizeGrid(_mainScreen, _columns, _rows, newCols, newRows, isMainScreen: true);
+            _altScreen = ResizeGrid(_altScreen, _columns, _rows, newCols, newRows, isMainScreen: false);
+
+            _columns = newCols;
+            _rows = newRows;
+            _scrollTop = 0;
+            _scrollBottom = _rows - 1;
+            _cursorRow = Math.Clamp(_cursorRow, 0, _rows - 1);
+            _cursorCol = Math.Clamp(_cursorCol, 0, _columns - 1);
+            _savedMainRow = Math.Clamp(_savedMainRow, 0, _rows - 1);
+            _savedMainCol = Math.Clamp(_savedMainCol, 0, _columns - 1);
+            _savedAltRow = Math.Clamp(_savedAltRow, 0, _rows - 1);
+            _savedAltCol = Math.Clamp(_savedAltCol, 0, _columns - 1);
+            _pendingWrap = false;
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_sync)
+        {
+            ResetInternalState();
+        }
+    }
+
+    public void AppendLine(string line)
+    {
+        var normalized = line.Replace("\r\n", "\n").Replace("\n", "\r\n");
+        Append(normalized + "\r\n");
+    }
+
+    public void Append(string chunk)
+    {
+        if (string.IsNullOrEmpty(chunk))
+        {
+            return;
+        }
+
+        List<string>? pendingResponses = null;
+
+        lock (_sync)
+        {
+            var i = 0;
+            if (_pendingHighSurrogate is char high)
+            {
+                _pendingHighSurrogate = null;
+                if (char.IsLowSurrogate(chunk[0]))
+                {
+                    var cp = char.ConvertToUtf32(high, chunk[0]);
+                    ProcessCodePoint(cp, ref pendingResponses);
+                    i = 1;
+                }
+            }
+
+            while (i < chunk.Length)
+            {
+                var c = chunk[i];
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 < chunk.Length && char.IsLowSurrogate(chunk[i + 1]))
+                    {
+                        var cp = char.ConvertToUtf32(c, chunk[i + 1]);
+                        ProcessCodePoint(cp, ref pendingResponses);
+                        i += 2;
+                        continue;
+                    }
+
+                    if (i == chunk.Length - 1)
+                    {
+                        _pendingHighSurrogate = c;
+                        break;
+                    }
+                }
+
+                ProcessCodePoint(c, ref pendingResponses);
+                i++;
+            }
+        }
+
+        if (pendingResponses is { Count: > 0 } && ResponseGenerated is { } handler)
+        {
+            foreach (var resp in pendingResponses)
+            {
+                handler.Invoke(resp);
+            }
+        }
+    }
+
+    public TerminalRenderSnapshot CaptureRenderSnapshot(int requestedScrollOffset)
+    {
+        lock (_sync)
+        {
+            var maxScroll = _inAltScreen ? 0 : _scrollback.Count;
+            var effectiveOffset = Math.Clamp(requestedScrollOffset, 0, maxScroll);
+            var grid = ActiveScreen;
+            var flat = new TerminalCell[_rows * _columns];
+
+            if (effectiveOffset == 0 || _inAltScreen)
+            {
+                for (var r = 0; r < _rows; r++)
+                {
+                    Array.Copy(grid[r], 0, flat, r * _columns, _columns);
+                }
+            }
+            else
+            {
+                // Visual row 0 begins at (_scrollback.Count - effectiveOffset) inside virtual history
+                var firstVirtualRow = _scrollback.Count - effectiveOffset;
+                for (var r = 0; r < _rows; r++)
+                {
+                    var virtualIdx = firstVirtualRow + r;
+                    var destOffset = r * _columns;
+                    if (virtualIdx < _scrollback.Count)
+                    {
+                        var histRow = _scrollback[virtualIdx];
+                        var copyLen = Math.Min(histRow.Length, _columns);
+                        Array.Copy(histRow, 0, flat, destOffset, copyLen);
+                        if (copyLen < _columns)
+                        {
+                            Array.Fill(flat, TerminalCell.Empty, destOffset + copyLen, _columns - copyLen);
+                        }
+                    }
+                    else
+                    {
+                        var screenRow = virtualIdx - _scrollback.Count;
+                        if (screenRow < _rows)
+                        {
+                            Array.Copy(grid[screenRow], 0, flat, destOffset, _columns);
+                        }
+                    }
+                }
+            }
+
+            var cursorVisible = _cursorVisible && effectiveOffset == 0;
+            return new TerminalRenderSnapshot(
+                _columns,
+                _rows,
+                flat,
+                _cursorRow,
+                _cursorCol,
+                cursorVisible,
+                _inAltScreen,
+                maxScroll,
+                effectiveOffset);
+        }
+    }
+
+    public TerminalPromptContext CapturePromptContext()
+    {
+        lock (_sync)
+        {
+            var grid = ActiveScreen;
+            var sb = new StringBuilder(128);
+            var rowIdx = Math.Clamp(_cursorRow, 0, _rows - 1);
+            AppendRowText(sb, grid[rowIdx], _columns);
+            var currentRowText = sb.ToString();
+
+            var prev = new List<string>(3);
+            for (var r = rowIdx - 1; r >= 0 && prev.Count < 3; r--)
+            {
+                sb.Clear();
+                AppendRowText(sb, grid[r], _columns);
+                var line = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(line))
+                {
+                    prev.Add(line);
+                }
+            }
+
+            if (!_inAltScreen)
+            {
+                for (var h = _scrollback.Count - 1; h >= 0 && prev.Count < 3; h--)
+                {
+                    sb.Clear();
+                    var histRow = _scrollback[h];
+                    AppendRowText(sb, histRow, histRow.Length);
+                    var line = sb.ToString().Trim();
+                    if (!string.IsNullOrEmpty(line))
+                    {
+                        prev.Add(line);
+                    }
+                }
+            }
+
+            return new TerminalPromptContext(_inAltScreen, _cursorRow, _cursorCol, currentRowText, [.. prev]);
+        }
+    }
+
+    public string GetPlainText()
+    {
+        lock (_sync)
+        {
+            var sb = new StringBuilder();
+            var grid = ActiveScreen;
+
+            if (!_inAltScreen)
+            {
+                foreach (var row in _scrollback)
+                {
+                    AppendRowText(sb, row, row.Length);
+                    sb.AppendLine();
+                }
+            }
+
+            var lastNonEmpty = -1;
+            for (var r = _rows - 1; r >= 0; r--)
+            {
+                if (!IsRowBlank(grid[r]))
+                {
+                    lastNonEmpty = r;
+                    break;
+                }
+            }
+
+            for (var r = 0; r <= lastNonEmpty; r++)
+            {
+                AppendRowText(sb, grid[r], _columns);
+                if (r < lastNonEmpty)
+                {
+                    sb.AppendLine();
+                }
+            }
+
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Extracts plain text across an inclusive viewport selection range given the currently displayed scroll offset.
+    /// </summary>
+    public string GetSelectedText(int startRow, int startCol, int endRow, int endCol, int scrollOffset)
+    {
+        var snapshot = CaptureRenderSnapshot(scrollOffset);
+        var cols = snapshot.Columns;
+        var rows = snapshot.Rows;
+
+        var r0 = Math.Clamp(startRow, 0, rows - 1);
+        var c0 = Math.Clamp(startCol, 0, cols - 1);
+        var r1 = Math.Clamp(endRow, 0, rows - 1);
+        var c1 = Math.Clamp(endCol, 0, cols - 1);
+
+        if (r0 > r1 || (r0 == r1 && c0 > c1))
+        {
+            (r0, r1) = (r1, r0);
+            (c0, c1) = (c1, c0);
+        }
+
+        var sb = new StringBuilder();
+        for (var r = r0; r <= r1; r++)
+        {
+            var colStart = r == r0 ? c0 : 0;
+            var colEnd = r == r1 ? c1 : cols - 1;
+
+            var lineBuilder = new StringBuilder(colEnd - colStart + 1);
+            for (var c = colStart; c <= colEnd; c++)
+            {
+                var cell = snapshot.Cells[r * cols + c];
+                if (cell.Width == 0)
+                {
+                    continue;
+                }
+
+                AppendCodePoint(lineBuilder, cell.CodePoint);
+            }
+
+            // Trim trailing spaces inside each selected line unless selecting to middle of filled text
+            var trimmed = lineBuilder.ToString().TrimEnd(' ');
+            sb.Append(trimmed);
+            if (r < r1)
+            {
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private TerminalCell[][] ActiveScreen => _inAltScreen ? _altScreen : _mainScreen;
+
+    private void ResetInternalState()
+    {
+        _scrollback.Clear();
+        _inAltScreen = false;
+        _mainScreen = AllocateGrid(_rows, _columns);
+        _altScreen = AllocateGrid(_rows, _columns);
+        _cursorRow = 0;
+        _cursorCol = 0;
+        _pendingWrap = false;
+        _scrollTop = 0;
+        _scrollBottom = _rows - 1;
+        _currentAttr = CellAttributes.Default;
+        _savedMainRow = 0;
+        _savedMainCol = 0;
+        _savedMainAttr = CellAttributes.Default;
+        _savedAltRow = 0;
+        _savedAltCol = 0;
+        _savedAltAttr = CellAttributes.Default;
+        _cursorVisible = true;
+        _autoWrap = true;
+        _originMode = false;
+        _applicationCursorKeys = false;
+        _bracketedPasteMode = false;
+        _mouse1000 = false;
+        _mouse1002 = false;
+        _mouse1003 = false;
+        _sgrMouseMode = false;
+        _g0Charset = 'B';
+        _g1Charset = 'B';
+        _useG1 = false;
+        _state = ParseState.Ground;
+        _seqBuffer.Clear();
+        _escapeIntermediate = '\0';
+        _stringSawEsc = false;
+        _pendingHighSurrogate = null;
+        _lastGraphicCodePoint = ' ';
+    }
+
+    private void ProcessCodePoint(int cp, ref List<string>? responses)
+    {
+        switch (_state)
+        {
+            case ParseState.Ground:
+                HandleGround(cp);
+                break;
+
+            case ParseState.Escape:
+                HandleEscape(cp);
+                break;
+
+            case ParseState.EscapeIntermediate:
+                HandleEscapeIntermediate(cp);
+                break;
+
+            case ParseState.CsiEntry:
+                HandleCsiByte(cp, ref responses);
+                break;
+
+            case ParseState.OscString:
+                HandleOscByte(cp, ref responses);
+                break;
+
+            case ParseState.DcsString:
+                HandleDcsByte(cp);
+                break;
+        }
+    }
+
+    private void HandleGround(int cp)
+    {
+        switch (cp)
+        {
+            case 0x1B: // ESC
+                _state = ParseState.Escape;
+                _escapeIntermediate = '\0';
+                return;
+
+            case '\r':
+                _cursorCol = 0;
+                _pendingWrap = false;
+                return;
+
+            case '\n':
+            case '\v':
+            case '\f':
+                _pendingWrap = false;
+                LineFeed();
+                return;
+
+            case '\b':
+                _pendingWrap = false;
+                if (_cursorCol > 0)
+                {
+                    _cursorCol--;
+                }
+                return;
+
+            case '\t':
+                _pendingWrap = false;
+                var nextTab = ((_cursorCol / 8) + 1) * 8;
+                _cursorCol = Math.Min(nextTab, _columns - 1);
+                return;
+
+            case 0x0E: // SO -> G1
+                _useG1 = true;
+                return;
+
+            case 0x0F: // SI -> G0
+                _useG1 = false;
+                return;
+
+            case '\0':
+            case '\a':
+            case 0x7F:
+                return;
+        }
+
+        if (cp < 0x20 || (cp >= 0x80 && cp <= 0x9F))
+        {
+            if (cp == 0x9B) // C1 CSI
+            {
+                _seqBuffer.Clear();
+                _state = ParseState.CsiEntry;
+            }
+            else if (cp == 0x9D) // C1 OSC
+            {
+                _seqBuffer.Clear();
+                _stringSawEsc = false;
+                _state = ParseState.OscString;
+            }
+            return;
+        }
+
+        if (IsZeroWidth(cp))
+        {
+            return;
+        }
+
+        var mapped = MapActiveCharset(cp);
+        _lastGraphicCodePoint = mapped;
+        WritePrintableGlyph(mapped);
+    }
+
+    private void HandleEscape(int cp)
+    {
+        switch (cp)
+        {
+            case '[':
+                _seqBuffer.Clear();
+                _state = ParseState.CsiEntry;
+                return;
+
+            case ']':
+                _seqBuffer.Clear();
+                _stringSawEsc = false;
+                _state = ParseState.OscString;
+                return;
+
+            case 'P': // DCS
+            case '_': // APC
+            case '^': // PM
+            case 'X': // SOS
+                _seqBuffer.Clear();
+                _stringSawEsc = false;
+                _state = ParseState.DcsString;
+                return;
+
+            case '(':
+            case ')':
+            case '*':
+            case '+':
+            case ' ':
+            case '#':
+                _escapeIntermediate = (char)cp;
+                _state = ParseState.EscapeIntermediate;
+                return;
+
+            case '7': // DECSC
+                SaveCursor();
+                _state = ParseState.Ground;
+                return;
+
+            case '8': // DECRC
+                RestoreCursor();
+                _state = ParseState.Ground;
+                return;
+
+            case 'D': // IND
+                _pendingWrap = false;
+                LineFeed();
+                _state = ParseState.Ground;
+                return;
+
+            case 'E': // NEL
+                _pendingWrap = false;
+                _cursorCol = 0;
+                LineFeed();
+                _state = ParseState.Ground;
+                return;
+
+            case 'M': // RI (Reverse Index)
+                _pendingWrap = false;
+                ReverseIndex();
+                _state = ParseState.Ground;
+                return;
+
+            case 'c': // RIS (Full Reset)
+                ResetInternalState();
+                return;
+
+            case '=': // DECKPAM
+            case '>': // DECKPNM
+            case '\\': // ST
+                _state = ParseState.Ground;
+                return;
+
+            case 0x1B:
+                _escapeIntermediate = '\0';
+                return;
+
+            default:
+                _state = ParseState.Ground;
+                return;
+        }
+    }
+
+    private void HandleEscapeIntermediate(int cp)
+    {
+        if (cp == 0x1B)
+        {
+            _escapeIntermediate = '\0';
+            _state = ParseState.Escape;
+            return;
+        }
+
+        if (cp < 0x20)
+        {
+            HandleGround(cp);
+            return;
+        }
+
+        if (cp is >= 0x20 and <= 0x2F)
+        {
+            return;
+        }
+
+        if (cp is >= 0x30 and <= 0x7E)
+        {
+            if (_escapeIntermediate == '(')
+            {
+                _g0Charset = (char)cp;
+            }
+            else if (_escapeIntermediate == ')')
+            {
+                _g1Charset = (char)cp;
+            }
+            else if (_escapeIntermediate == '#' && cp == '8')
+            {
+                // DECALN screen alignment test
+                var grid = ActiveScreen;
+                var testCell = new TerminalCell('E', CellAttributes.Default, 1);
+                for (var r = 0; r < _rows; r++)
+                {
+                    Array.Fill(grid[r], testCell);
+                }
+                _cursorRow = 0;
+                _cursorCol = 0;
+                _pendingWrap = false;
+            }
+        }
+
+        _state = ParseState.Ground;
+    }
+
+    private void HandleCsiByte(int cp, ref List<string>? responses)
+    {
+        if (cp == 0x1B)
+        {
+            _state = ParseState.Escape;
+            _escapeIntermediate = '\0';
+            return;
+        }
+
+        if (cp is 0x18 or 0x1A) // CAN / SUB cancels CSI
+        {
+            _state = ParseState.Ground;
+            return;
+        }
+
+        // Execute C0 controls embedded inside CSI (real VT100 quirk)
+        if (cp < 0x20)
+        {
+            HandleGround(cp);
+            return;
+        }
+
+        if (cp is >= 0x40 and <= 0x7E)
+        {
+            var seq = _seqBuffer.ToString();
+            _state = ParseState.Ground;
+            ExecuteCsi(seq, (char)cp, ref responses);
+            return;
+        }
+
+        if (_seqBuffer.Length < 512 && cp <= 0x7F)
+        {
+            _seqBuffer.Append((char)cp);
+        }
+    }
+
+    private void HandleOscByte(int cp, ref List<string>? responses)
+    {
+        if (cp == '\a' || cp == 0x9C)
+        {
+            ProcessOscPayload(_seqBuffer.ToString(), ref responses);
+            _state = ParseState.Ground;
+            return;
+        }
+
+        if (_stringSawEsc)
+        {
+            _stringSawEsc = false;
+            if (cp == '\\')
+            {
+                ProcessOscPayload(_seqBuffer.ToString(), ref responses);
+                _state = ParseState.Ground;
+                return;
+            }
+
+            // Unexpected ESC <other> cancels OSC and transitions to Escape
+            _state = ParseState.Escape;
+            HandleEscape(cp);
+            return;
+        }
+
+        if (cp == 0x1B)
+        {
+            _stringSawEsc = true;
+            return;
+        }
+
+        if (_seqBuffer.Length < 2048 && cp >= 0x20 && cp <= 0x10FFFF)
+        {
+            _seqBuffer.Append((char)Math.Min(cp, 0xFFFF));
+        }
+    }
+
+    private void HandleDcsByte(int cp)
+    {
+        if (cp == '\a' || cp == 0x9C)
+        {
+            _state = ParseState.Ground;
+            return;
+        }
+
+        if (_stringSawEsc)
+        {
+            _stringSawEsc = false;
+            if (cp == '\\')
+            {
+                _state = ParseState.Ground;
+                return;
+            }
+
+            _state = ParseState.Escape;
+            HandleEscape(cp);
+            return;
+        }
+
+        if (cp == 0x1B)
+        {
+            _stringSawEsc = true;
+        }
+    }
+
+    private void ProcessOscPayload(string payload, ref List<string>? responses)
+    {
+        if (payload == "10;?")
+        {
+            responses ??= [];
+            responses.Add("\x1b]10;rgb:cccc/cccc/cccc\x1b\\");
+        }
+        else if (payload == "11;?")
+        {
+            responses ??= [];
+            responses.Add("\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\");
+        }
+    }
+
+    private int MapActiveCharset(int cp)
+    {
+        var active = _useG1 ? _g1Charset : _g0Charset;
+        if (active != '0' || cp is < 0x5F or > 0x7E)
+        {
+            return cp;
+        }
+
+        return cp switch
+        {
+            0x5F => ' ',
+            0x60 => '\u25C6', // ◆
+            0x61 => '\u2592', // ▒
+            0x66 => '\u00B0', // °
+            0x67 => '\u00B1', // ±
+            0x6A => '\u2518', // ┘
+            0x6B => '\u2510', // ┐
+            0x6C => '\u250C', // ┌
+            0x6D => '\u2514', // └
+            0x6E => '\u253C', // ┼
+            0x6F => '\u23BA', // ⎺
+            0x70 => '\u23BB', // ⎻
+            0x71 => '\u2500', // ─
+            0x72 => '\u23BC', // ⎼
+            0x73 => '\u23BD', // ⎽
+            0x74 => '\u251C', // ├
+            0x75 => '\u2524', // ┤
+            0x76 => '\u2534', // ┴
+            0x77 => '\u252C', // ┬
+            0x78 => '\u2502', // │
+            0x79 => '\u2264', // ≤
+            0x7A => '\u2265', // ≥
+            0x7B => '\u03C0', // π
+            0x7C => '\u2260', // ≠
+            0x7D => '\u00A3', // £
+            0x7E => '\u00B7', // ·
+            _ => cp
+        };
+    }
+
+    private void WritePrintableGlyph(int cp)
+    {
+        var glyphWidth = (byte)GetCharWidth(cp);
+        if (glyphWidth == 2 && _columns == 1)
+        {
+            glyphWidth = 1;
+        }
+
+        if (_pendingWrap || (glyphWidth == 2 && _cursorCol >= _columns - 1))
+        {
+            if (_autoWrap)
+            {
+                _cursorCol = 0;
+                LineFeed();
+            }
+            else if (_pendingWrap)
+            {
+                _cursorCol = _columns - 1;
+            }
+            else
+            {
+                _cursorCol = Math.Max(0, _columns - 2);
+            }
+
+            _pendingWrap = false;
+        }
+
+        var row = ActiveScreen[_cursorRow];
+
+        // Clear broken halves if overwriting part of an existing wide glyph
+        if (row[_cursorCol].Width == 0 && _cursorCol > 0)
+        {
+            row[_cursorCol - 1] = TerminalCell.CreateBlank(_currentAttr);
+        }
+        else if (row[_cursorCol].Width == 2 && _cursorCol + 1 < _columns)
+        {
+            row[_cursorCol + 1] = TerminalCell.CreateBlank(_currentAttr);
+        }
+
+        row[_cursorCol] = new TerminalCell(cp, _currentAttr, glyphWidth);
+
+        if (glyphWidth == 2 && _cursorCol + 1 < _columns)
+        {
+            if (row[_cursorCol + 1].Width == 2 && _cursorCol + 2 < _columns)
+            {
+                row[_cursorCol + 2] = TerminalCell.CreateBlank(_currentAttr);
+            }
+            row[_cursorCol + 1] = TerminalCell.CreateWideContinuation(_currentAttr);
+        }
+
+        if (_cursorCol + glyphWidth < _columns)
+        {
+            _cursorCol += glyphWidth;
+        }
+        else
+        {
+            _cursorCol = _columns - 1;
+            _pendingWrap = true;
+        }
+    }
+
+    private void ExecuteCsi(string rawParams, char finalChar, ref List<string>? responses)
+    {
+        char prefix = '\0';
+        var paramStart = 0;
+        if (rawParams.Length > 0 && rawParams[0] is '?' or '>' or '<' or '=')
+        {
+            prefix = rawParams[0];
+            paramStart = 1;
+        }
+
+        // Strip trailing intermediate bytes (0x20..0x2F, e.g. DECSCUSR ' ' before 'q')
+        var paramEnd = rawParams.Length;
+        char intermediate = '\0';
+        while (paramEnd > paramStart && rawParams[paramEnd - 1] is >= '\x20' and <= '\x2F')
+        {
+            intermediate = rawParams[--paramEnd];
+        }
+
+        var body = rawParams[paramStart..paramEnd];
+
+        if (finalChar == 'm' && prefix == '\0' && intermediate == '\0')
+        {
+            ApplySgr(body);
+            return;
+        }
+
+        var parts = body.Length == 0 ? [] : body.Split(';');
+        int GetParam(int idx, int defaultVal)
+        {
+            if (idx >= parts.Length || string.IsNullOrEmpty(parts[idx]))
+            {
+                return defaultVal;
+            }
+            var colonIdx = parts[idx].IndexOf(':');
+            var token = colonIdx >= 0 ? parts[idx][..colonIdx] : parts[idx];
+            return int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var v)
+                ? v
+                : defaultVal;
+        }
+
+        if (prefix == '?')
+        {
+            if (finalChar is 'h' or 'l')
+            {
+                var set = finalChar == 'h';
+                foreach (var part in parts)
+                {
+                    if (int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
+                    {
+                        SetPrivateMode(mode, set);
+                    }
+                }
+            }
+            return;
+        }
+
+        if (prefix == '>')
+        {
+            if (finalChar == 'c') // Secondary DA
+            {
+                responses ??= [];
+                responses.Add("\x1b[>0;115;0c");
+            }
+            return;
+        }
+
+        if (prefix != '\0' || intermediate != '\0')
+        {
+            return;
+        }
+
+        switch (finalChar)
+        {
+            case '@': // ICH
+                InsertCharacters(Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'A': // CUU
+                _pendingWrap = false;
+                var minRow = _cursorRow >= _scrollTop ? _scrollTop : 0;
+                _cursorRow = Math.Max(minRow, _cursorRow - Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'B': // CUD
+                _pendingWrap = false;
+                var maxRow = _cursorRow <= _scrollBottom ? _scrollBottom : _rows - 1;
+                _cursorRow = Math.Min(maxRow, _cursorRow + Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'C': // CUF
+                _pendingWrap = false;
+                _cursorCol = Math.Min(_columns - 1, _cursorCol + Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'D': // CUB
+                _pendingWrap = false;
+                _cursorCol = Math.Max(0, _cursorCol - Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'E': // CNL
+                _pendingWrap = false;
+                _cursorCol = 0;
+                _cursorRow = Math.Min(_rows - 1, _cursorRow + Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'F': // CPL
+                _pendingWrap = false;
+                _cursorCol = 0;
+                _cursorRow = Math.Max(0, _cursorRow - Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'G': // CHA
+            case '`': // HPA
+                _pendingWrap = false;
+                _cursorCol = Math.Clamp(GetParam(0, 1) - 1, 0, _columns - 1);
+                break;
+
+            case 'H': // CUP
+            case 'f': // HVP
+                _pendingWrap = false;
+                var targetRow = GetParam(0, 1) - 1;
+                var targetCol = GetParam(1, 1) - 1;
+                if (_originMode)
+                {
+                    _cursorRow = Math.Clamp(_scrollTop + targetRow, _scrollTop, _scrollBottom);
+                }
+                else
+                {
+                    _cursorRow = Math.Clamp(targetRow, 0, _rows - 1);
+                }
+                _cursorCol = Math.Clamp(targetCol, 0, _columns - 1);
+                break;
+
+            case 'J': // ED
+                _pendingWrap = false;
+                EraseInDisplay(GetParam(0, 0));
+                break;
+
+            case 'K': // EL
+                _pendingWrap = false;
+                EraseInLine(GetParam(0, 0));
+                break;
+
+            case 'L': // IL
+                _pendingWrap = false;
+                InsertLines(Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'M': // DL
+                _pendingWrap = false;
+                DeleteLines(Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'P': // DCH
+                _pendingWrap = false;
+                DeleteCharacters(Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'S': // SU
+                _pendingWrap = false;
+                ScrollUpRegion(_scrollTop, _scrollBottom, Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'T': // SD
+                _pendingWrap = false;
+                ScrollDownRegion(_scrollTop, _scrollBottom, Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'X': // ECH
+                _pendingWrap = false;
+                EraseCharacters(Math.Max(1, GetParam(0, 1)));
+                break;
+
+            case 'b': // REP
+                var repeatCount = Math.Min(Math.Max(1, GetParam(0, 1)), _columns * _rows);
+                for (var i = 0; i < repeatCount; i++)
+                {
+                    WritePrintableGlyph(_lastGraphicCodePoint);
+                }
+                break;
+
+            case 'c': // Primary DA
+                if (GetParam(0, 0) == 0)
+                {
+                    responses ??= [];
+                    responses.Add("\x1b[?62;1;2;6;22c");
+                }
+                break;
+
+            case 'd': // VPA
+                _pendingWrap = false;
+                var vRow = GetParam(0, 1) - 1;
+                _cursorRow = _originMode
+                    ? Math.Clamp(_scrollTop + vRow, _scrollTop, _scrollBottom)
+                    : Math.Clamp(vRow, 0, _rows - 1);
+                break;
+
+            case 'n': // DSR
+                var dsrCode = GetParam(0, 0);
+                if (dsrCode == 5)
+                {
+                    responses ??= [];
+                    responses.Add("\x1b[0n");
+                }
+                else if (dsrCode == 6)
+                {
+                    responses ??= [];
+                    var reportRow = (_originMode ? _cursorRow - _scrollTop : _cursorRow) + 1;
+                    responses.Add($"\x1b[{reportRow};{_cursorCol + 1}R");
+                }
+                break;
+
+            case 'r': // DECSTBM
+                _pendingWrap = false;
+                var top = Math.Clamp(GetParam(0, 1) - 1, 0, _rows - 1);
+                var bottom = Math.Clamp(GetParam(1, _rows) - 1, 0, _rows - 1);
+                if (top < bottom)
+                {
+                    _scrollTop = top;
+                    _scrollBottom = bottom;
+                }
+                else
+                {
+                    _scrollTop = 0;
+                    _scrollBottom = _rows - 1;
+                }
+                _cursorRow = _originMode ? _scrollTop : 0;
+                _cursorCol = 0;
+                break;
+
+            case 's': // SCOSC
+                if (parts.Length == 0)
+                {
+                    SaveCursor();
+                }
+                break;
+
+            case 'u': // SCORC
+                RestoreCursor();
+                break;
+        }
+    }
+
+    private void SetPrivateMode(int mode, bool enable)
+    {
+        switch (mode)
+        {
+            case 1:
+                _applicationCursorKeys = enable;
+                break;
+
+            case 6:
+                _originMode = enable;
+                _cursorRow = _originMode ? _scrollTop : 0;
+                _cursorCol = 0;
+                _pendingWrap = false;
+                break;
+
+            case 7:
+                _autoWrap = enable;
+                break;
+
+            case 25:
+                _cursorVisible = enable;
+                break;
+
+            case 47:
+            case 1047:
+                if (enable)
+                {
+                    EnterAlternateScreen(saveCursor: false, clearAlt: false);
+                }
+                else
+                {
+                    LeaveAlternateScreen(restoreCursor: false);
+                }
+                break;
+
+            case 1048:
+                if (enable)
+                {
+                    SaveCursor();
+                }
+                else
+                {
+                    RestoreCursor();
+                }
+                break;
+
+            case 1049:
+                if (enable)
+                {
+                    EnterAlternateScreen(saveCursor: true, clearAlt: true);
+                }
+                else
+                {
+                    LeaveAlternateScreen(restoreCursor: true);
+                }
+                break;
+
+            case 1000:
+                _mouse1000 = enable;
+                break;
+
+            case 1002:
+                _mouse1002 = enable;
+                break;
+
+            case 1003:
+                _mouse1003 = enable;
+                break;
+
+            case 1006:
+                _sgrMouseMode = enable;
+                break;
+
+            case 2004:
+                _bracketedPasteMode = enable;
+                break;
+        }
+    }
+
+    private void EnterAlternateScreen(bool saveCursor, bool clearAlt)
+    {
+        if (saveCursor)
+        {
+            _savedMainRow = _cursorRow;
+            _savedMainCol = _cursorCol;
+            _savedMainAttr = _currentAttr;
+        }
+
+        if (clearAlt || !_inAltScreen)
+        {
+            ClearGrid(_altScreen, CellAttributes.Default);
+        }
+
+        _inAltScreen = true;
+        _scrollTop = 0;
+        _scrollBottom = _rows - 1;
+        _cursorRow = 0;
+        _cursorCol = 0;
+        _pendingWrap = false;
+    }
+
+    private void LeaveAlternateScreen(bool restoreCursor)
+    {
+        _inAltScreen = false;
+        _scrollTop = 0;
+        _scrollBottom = _rows - 1;
+        _pendingWrap = false;
+
+        if (restoreCursor)
+        {
+            _cursorRow = Math.Clamp(_savedMainRow, 0, _rows - 1);
+            _cursorCol = Math.Clamp(_savedMainCol, 0, _columns - 1);
+            _currentAttr = _savedMainAttr;
+        }
+    }
+
+    private void SaveCursor()
+    {
+        if (_inAltScreen)
+        {
+            _savedAltRow = _cursorRow;
+            _savedAltCol = _cursorCol;
+            _savedAltAttr = _currentAttr;
+        }
+        else
+        {
+            _savedMainRow = _cursorRow;
+            _savedMainCol = _cursorCol;
+            _savedMainAttr = _currentAttr;
+        }
+    }
+
+    private void RestoreCursor()
+    {
+        _pendingWrap = false;
+        if (_inAltScreen)
+        {
+            _cursorRow = Math.Clamp(_savedAltRow, 0, _rows - 1);
+            _cursorCol = Math.Clamp(_savedAltCol, 0, _columns - 1);
+            _currentAttr = _savedAltAttr;
+        }
+        else
+        {
+            _cursorRow = Math.Clamp(_savedMainRow, 0, _rows - 1);
+            _cursorCol = Math.Clamp(_savedMainCol, 0, _columns - 1);
+            _currentAttr = _savedMainAttr;
+        }
+    }
+
+    private void ApplySgr(string body)
+    {
+        if (string.IsNullOrEmpty(body))
+        {
+            _currentAttr = CellAttributes.Default;
+            return;
+        }
+
+        var tokens = body.Split(';');
+        var fg = _currentAttr.Foreground;
+        var bg = _currentAttr.Background;
+        var style = _currentAttr.Style;
+
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            var token = tokens[i];
+            if (token.Length == 0)
+            {
+                fg = TerminalColorSpec.Default;
+                bg = TerminalColorSpec.Default;
+                style = CellStyleFlags.None;
+                continue;
+            }
+
+            if (token.Contains(':'))
+            {
+                ApplyColonSgrToken(token, ref fg, ref bg, ref style);
+                continue;
+            }
+
+            if (!int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var code))
+            {
+                continue;
+            }
+
+            switch (code)
+            {
+                case 0:
+                    fg = TerminalColorSpec.Default;
+                    bg = TerminalColorSpec.Default;
+                    style = CellStyleFlags.None;
+                    break;
+                case 1:
+                    style |= CellStyleFlags.Bold;
+                    break;
+                case 2:
+                    style |= CellStyleFlags.Dim;
+                    break;
+                case 3:
+                    style |= CellStyleFlags.Italic;
+                    break;
+                case 4:
+                case 21:
+                    style |= CellStyleFlags.Underline;
+                    break;
+                case 5:
+                case 6:
+                    style |= CellStyleFlags.Blink;
+                    break;
+                case 7:
+                    style |= CellStyleFlags.Inverse;
+                    break;
+                case 8:
+                    style |= CellStyleFlags.Hidden;
+                    break;
+                case 9:
+                    style |= CellStyleFlags.Strikethrough;
+                    break;
+
+                case 22:
+                    style &= ~(CellStyleFlags.Bold | CellStyleFlags.Dim);
+                    break;
+                case 23:
+                    style &= ~CellStyleFlags.Italic;
+                    break;
+                case 24:
+                    style &= ~CellStyleFlags.Underline;
+                    break;
+                case 25:
+                    style &= ~CellStyleFlags.Blink;
+                    break;
+                case 27:
+                    style &= ~CellStyleFlags.Inverse;
+                    break;
+                case 28:
+                    style &= ~CellStyleFlags.Hidden;
+                    break;
+                case 29:
+                    style &= ~CellStyleFlags.Strikethrough;
+                    break;
+
+                case >= 30 and <= 37:
+                    fg = TerminalColorSpec.FromIndexed(code - 30);
+                    break;
+                case 39:
+                    fg = TerminalColorSpec.Default;
+                    break;
+
+                case >= 40 and <= 47:
+                    bg = TerminalColorSpec.FromIndexed(code - 40);
+                    break;
+                case 49:
+                    bg = TerminalColorSpec.Default;
+                    break;
+
+                case >= 90 and <= 97:
+                    fg = TerminalColorSpec.FromIndexed(code - 90 + 8);
+                    break;
+
+                case >= 100 and <= 107:
+                    bg = TerminalColorSpec.FromIndexed(code - 100 + 8);
+                    break;
+
+                case 38:
+                case 48:
+                case 58:
+                    if (TryParseSemicolonExtendedColor(tokens, ref i, out var extColor))
+                    {
+                        if (code == 38)
+                        {
+                            fg = extColor;
+                        }
+                        else if (code == 48)
+                        {
+                            bg = extColor;
+                        }
+                        // code 58 (underline color): consumed safely without mutating other SGR flags
+                    }
+                    break;
+            }
+        }
+
+        _currentAttr = new CellAttributes(fg, bg, style);
+    }
+
+    private static void ApplyColonSgrToken(
+        string token,
+        ref TerminalColorSpec fg,
+        ref TerminalColorSpec bg,
+        ref CellStyleFlags style)
+    {
+        var sub = token.Split(':');
+        if (!int.TryParse(sub[0], NumberStyles.None, CultureInfo.InvariantCulture, out var head))
+        {
+            return;
+        }
+
+        if (head == 4)
+        {
+            var ulKind = sub.Length > 1 && int.TryParse(sub[1], NumberStyles.None, CultureInfo.InvariantCulture, out var u) ? u : 1;
+            if (ulKind == 0)
+            {
+                style &= ~CellStyleFlags.Underline;
+            }
+            else
+            {
+                style |= CellStyleFlags.Underline;
+            }
+            return;
+        }
+
+        if (head is 38 or 48 or 58 && sub.Length >= 3)
+        {
+            if (!int.TryParse(sub[1], NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
+            {
+                return;
+            }
+
+            TerminalColorSpec? parsed = null;
+            if (mode == 5 && int.TryParse(sub[2], NumberStyles.None, CultureInfo.InvariantCulture, out var idx))
+            {
+                parsed = TerminalColorSpec.FromIndexed(idx);
+            }
+            else if (mode == 2)
+            {
+                // Supports both ITU-T 38:2:CS:R:G:B (6+ parts) and 38:2:R:G:B (5 parts)
+                var rgbOffset = sub.Length >= 6 ? 3 : 2;
+                if (sub.Length >= rgbOffset + 3
+                    && int.TryParse(sub[rgbOffset], NumberStyles.None, CultureInfo.InvariantCulture, out var r)
+                    && int.TryParse(sub[rgbOffset + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var g)
+                    && int.TryParse(sub[rgbOffset + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var b))
+                {
+                    parsed = TerminalColorSpec.FromRgb(
+                        (byte)Math.Clamp(r, 0, 255),
+                        (byte)Math.Clamp(g, 0, 255),
+                        (byte)Math.Clamp(b, 0, 255));
+                }
+            }
+
+            if (parsed is { } c)
+            {
+                if (head == 38)
+                {
+                    fg = c;
+                }
+                else if (head == 48)
+                {
+                    bg = c;
+                }
+            }
+        }
+    }
+
+    private static bool TryParseSemicolonExtendedColor(string[] tokens, ref int index, out TerminalColorSpec color)
+    {
+        color = TerminalColorSpec.Default;
+        if (index + 1 >= tokens.Length)
+        {
+            return false;
+        }
+
+        if (!int.TryParse(tokens[index + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
+        {
+            return false;
+        }
+
+        if (mode == 5 && index + 2 < tokens.Length)
+        {
+            if (int.TryParse(tokens[index + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var paletteIdx))
+            {
+                color = TerminalColorSpec.FromIndexed(paletteIdx);
+            }
+            index += 2;
+            return true;
+        }
+
+        if (mode == 2 && index + 4 < tokens.Length)
+        {
+            var okR = int.TryParse(tokens[index + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var r);
+            var okG = int.TryParse(tokens[index + 3], NumberStyles.None, CultureInfo.InvariantCulture, out var g);
+            var okB = int.TryParse(tokens[index + 4], NumberStyles.None, CultureInfo.InvariantCulture, out var b);
+            index += 4;
+            if (okR && okG && okB)
+            {
+                color = TerminalColorSpec.FromRgb(
+                    (byte)Math.Clamp(r, 0, 255),
+                    (byte)Math.Clamp(g, 0, 255),
+                    (byte)Math.Clamp(b, 0, 255));
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void LineFeed()
+    {
+        if (_cursorRow == _scrollBottom)
+        {
+            ScrollUpRegion(_scrollTop, _scrollBottom, 1);
+        }
+        else if (_cursorRow < _rows - 1)
+        {
+            _cursorRow++;
+        }
+    }
+
+    private void ReverseIndex()
+    {
+        if (_cursorRow == _scrollTop)
+        {
+            ScrollDownRegion(_scrollTop, _scrollBottom, 1);
+        }
+        else if (_cursorRow > 0)
+        {
+            _cursorRow--;
+        }
+    }
+
+    private void ScrollUpRegion(int top, int bottom, int count)
+    {
+        var grid = ActiveScreen;
+        var span = bottom - top + 1;
+        var shift = Math.Clamp(count, 1, span);
+
+        if (!_inAltScreen && top == 0)
+        {
+            for (var i = 0; i < shift; i++)
+            {
+                PushScrollbackRow(grid[i]);
+            }
+        }
+
+        for (var r = top; r <= bottom - shift; r++)
+        {
+            grid[r] = grid[r + shift];
+        }
+
+        for (var r = bottom - shift + 1; r <= bottom; r++)
+        {
+            grid[r] = AllocateBlankRow(_columns, _currentAttr);
+        }
+    }
+
+    private void ScrollDownRegion(int top, int bottom, int count)
+    {
+        var grid = ActiveScreen;
+        var span = bottom - top + 1;
+        var shift = Math.Clamp(count, 1, span);
+
+        for (var r = bottom; r >= top + shift; r--)
+        {
+            grid[r] = grid[r - shift];
+        }
+
+        for (var r = top; r < top + shift; r++)
+        {
+            grid[r] = AllocateBlankRow(_columns, _currentAttr);
+        }
+    }
+
+    private void PushScrollbackRow(TerminalCell[] row)
+    {
+        if (_scrollback.Count >= MaxScrollbackLines)
+        {
+            _scrollback.RemoveAt(0);
+        }
+
+        var copy = new TerminalCell[row.Length];
+        Array.Copy(row, copy, row.Length);
+        _scrollback.Add(copy);
+    }
+
+    private void EraseInDisplay(int mode)
+    {
+        var grid = ActiveScreen;
+        var blank = TerminalCell.CreateBlank(_currentAttr);
+
+        switch (mode)
+        {
+            case 0: // Cursor to end of screen
+                Array.Fill(grid[_cursorRow], blank, _cursorCol, _columns - _cursorCol);
+                for (var r = _cursorRow + 1; r < _rows; r++)
+                {
+                    Array.Fill(grid[r], blank);
+                }
+                break;
+
+            case 1: // Start of screen to cursor
+                for (var r = 0; r < _cursorRow; r++)
+                {
+                    Array.Fill(grid[r], blank);
+                }
+                Array.Fill(grid[_cursorRow], blank, 0, Math.Min(_cursorCol + 1, _columns));
+                break;
+
+            case 2: // Entire screen
+                ClearGrid(grid, _currentAttr);
+                break;
+
+            case 3: // Screen + scrollback
+                ClearGrid(grid, _currentAttr);
+                if (!_inAltScreen)
+                {
+                    _scrollback.Clear();
+                }
+                break;
+        }
+    }
+
+    private void EraseInLine(int mode)
+    {
+        var row = ActiveScreen[_cursorRow];
+        var blank = TerminalCell.CreateBlank(_currentAttr);
+
+        switch (mode)
+        {
+            case 0: // Cursor to EOL
+                Array.Fill(row, blank, _cursorCol, _columns - _cursorCol);
+                break;
+
+            case 1: // SOL to cursor
+                Array.Fill(row, blank, 0, Math.Min(_cursorCol + 1, _columns));
+                break;
+
+            case 2: // Whole line
+                Array.Fill(row, blank);
+                break;
+        }
+    }
+
+    private void EraseCharacters(int count)
+    {
+        var row = ActiveScreen[_cursorRow];
+        var len = Math.Min(count, _columns - _cursorCol);
+        Array.Fill(row, TerminalCell.CreateBlank(_currentAttr), _cursorCol, len);
+    }
+
+    private void InsertLines(int count)
+    {
+        if (_cursorRow < _scrollTop || _cursorRow > _scrollBottom)
+        {
+            return;
+        }
+        ScrollDownRegion(_cursorRow, _scrollBottom, count);
+    }
+
+    private void DeleteLines(int count)
+    {
+        if (_cursorRow < _scrollTop || _cursorRow > _scrollBottom)
+        {
+            return;
+        }
+        ScrollUpRegion(_cursorRow, _scrollBottom, count);
+    }
+
+    private void InsertCharacters(int count)
+    {
+        var row = ActiveScreen[_cursorRow];
+        var shift = Math.Clamp(count, 1, _columns - _cursorCol);
+        var tail = _columns - _cursorCol - shift;
+        if (tail > 0)
+        {
+            Array.Copy(row, _cursorCol, row, _cursorCol + shift, tail);
+        }
+        Array.Fill(row, TerminalCell.CreateBlank(_currentAttr), _cursorCol, shift);
+    }
+
+    private void DeleteCharacters(int count)
+    {
+        var row = ActiveScreen[_cursorRow];
+        var shift = Math.Clamp(count, 1, _columns - _cursorCol);
+        var tail = _columns - _cursorCol - shift;
+        if (tail > 0)
+        {
+            Array.Copy(row, _cursorCol + shift, row, _cursorCol, tail);
+        }
+        Array.Fill(row, TerminalCell.CreateBlank(_currentAttr), _columns - shift, shift);
+    }
+
+    private TerminalCell[][] ResizeGrid(
+        TerminalCell[][] oldGrid,
+        int oldCols,
+        int oldRows,
+        int newCols,
+        int newRows,
+        bool isMainScreen)
+    {
+        var newGrid = AllocateGrid(newRows, newCols);
+
+        if (isMainScreen && !_inAltScreen)
+        {
+            // Push overflowing top lines into scrollback if shrinking vertically while cursor is low
+            if (newRows < oldRows && _cursorRow >= newRows)
+            {
+                var overflow = _cursorRow - newRows + 1;
+                for (var r = 0; r < overflow && r < oldRows; r++)
+                {
+                    PushScrollbackRow(oldGrid[r]);
+                }
+
+                var copyCount = Math.Min(newRows, oldRows - overflow);
+                for (var r = 0; r < copyCount; r++)
+                {
+                    CopyRowInto(oldGrid[overflow + r], newGrid[r], oldCols, newCols);
+                }
+
+                _cursorRow = Math.Max(0, _cursorRow - overflow);
+                return newGrid;
+            }
+
+            // Pull lines back from scrollback if growing vertically
+            if (newRows > oldRows && _scrollback.Count > 0)
+            {
+                var pullCount = Math.Min(newRows - oldRows, _scrollback.Count);
+                var startIdx = _scrollback.Count - pullCount;
+                for (var r = 0; r < pullCount; r++)
+                {
+                    var histRow = _scrollback[startIdx + r];
+                    CopyRowInto(histRow, newGrid[r], histRow.Length, newCols);
+                }
+                _scrollback.RemoveRange(startIdx, pullCount);
+
+                for (var r = 0; r < oldRows; r++)
+                {
+                    CopyRowInto(oldGrid[r], newGrid[pullCount + r], oldCols, newCols);
+                }
+
+                _cursorRow += pullCount;
+                return newGrid;
+            }
+        }
+
+        var rowsToCopy = Math.Min(oldRows, newRows);
+        for (var r = 0; r < rowsToCopy; r++)
+        {
+            CopyRowInto(oldGrid[r], newGrid[r], oldCols, newCols);
+        }
+
+        return newGrid;
+    }
+
+    private static void CopyRowInto(TerminalCell[] src, TerminalCell[] dst, int srcLen, int dstLen)
+    {
+        var copyCols = Math.Min(Math.Min(srcLen, src.Length), dstLen);
+        Array.Copy(src, 0, dst, 0, copyCols);
+        if (copyCols < dstLen)
+        {
+            Array.Fill(dst, TerminalCell.Empty, copyCols, dstLen - copyCols);
+        }
+    }
+
+    private static TerminalCell[][] AllocateGrid(int rows, int cols)
+    {
+        var grid = new TerminalCell[rows][];
+        for (var r = 0; r < rows; r++)
+        {
+            grid[r] = AllocateBlankRow(cols, CellAttributes.Default);
+        }
+        return grid;
+    }
+
+    private static TerminalCell[] AllocateBlankRow(int cols, CellAttributes attr)
+    {
+        var row = new TerminalCell[cols];
+        Array.Fill(row, TerminalCell.CreateBlank(attr));
+        return row;
+    }
+
+    private static void ClearGrid(TerminalCell[][] grid, CellAttributes attr)
+    {
+        var blank = TerminalCell.CreateBlank(attr);
+        for (var r = 0; r < grid.Length; r++)
+        {
+            Array.Fill(grid[r], blank);
+        }
+    }
+
+    private static bool IsRowBlank(TerminalCell[] row)
+    {
+        for (var i = 0; i < row.Length; i++)
+        {
+            if (row[i].CodePoint != ' ' && row[i].CodePoint != 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void AppendRowText(StringBuilder sb, TerminalCell[] row, int cols)
+    {
+        var limit = Math.Min(cols, row.Length);
+        var lastNonSpace = -1;
+        for (var c = limit - 1; c >= 0; c--)
+        {
+            var cp = row[c].CodePoint;
+            if (cp != ' ' && cp != 0)
+            {
+                lastNonSpace = c;
+                break;
+            }
+        }
+
+        for (var c = 0; c <= lastNonSpace; c++)
+        {
+            if (row[c].Width == 0)
+            {
+                continue;
+            }
+            AppendCodePoint(sb, row[c].CodePoint);
+        }
+    }
+
+    private static void AppendCodePoint(StringBuilder sb, int cp)
+    {
+        if (cp <= 0)
+        {
+            sb.Append(' ');
+        }
+        else if (cp <= 0xFFFF)
+        {
+            sb.Append((char)cp);
+        }
+        else
+        {
+            sb.Append(char.ConvertFromUtf32(cp));
+        }
+    }
+
+    private static bool IsZeroWidth(int cp)
+    {
+        if (cp is (>= 0x0300 and <= 0x036F)
+            or (>= 0x1AB0 and <= 0x1AFF)
+            or (>= 0x1DC0 and <= 0x1DFF)
+            or (>= 0x200B and <= 0x200F)
+            or (>= 0x20D0 and <= 0x20FF)
+            or (>= 0xFE00 and <= 0xFE0F)
+            or 0xFEFF
+            or (>= 0xE0100 and <= 0xE01EF))
+        {
+            return true;
+        }
+
+        var cat = CharUnicodeInfo.GetUnicodeCategory(cp);
+        return cat == UnicodeCategory.NonSpacingMark;
+    }
+
+    private static int GetCharWidth(int cp)
+    {
+        if (cp < 0x1100)
+        {
+            return 1;
+        }
+
+        if (cp is (>= 0x1100 and <= 0x115F)
+            or 0x2329 or 0x232A
+            or (>= 0x2E80 and <= 0x303E)
+            or (>= 0x3040 and <= 0xA4CF)
+            or (>= 0xAC00 and <= 0xD7A3)
+            or (>= 0xF900 and <= 0xFAFF)
+            or (>= 0xFE10 and <= 0xFE19)
+            or (>= 0xFE30 and <= 0xFE6F)
+            or (>= 0xFF00 and <= 0xFF60)
+            or (>= 0xFFE0 and <= 0xFFE6)
+            or (>= 0x1F300 and <= 0x1FAFF)
+            or (>= 0x20000 and <= 0x2FFFD)
+            or (>= 0x30000 and <= 0x3FFFD))
+        {
+            return 2;
+        }
+
+        return 1;
+    }
+}

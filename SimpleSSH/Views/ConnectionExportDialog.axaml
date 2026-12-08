@@ -1,0 +1,106 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SimpleSSH.Views.ConnectionExportDialog"
+        Title="Export SSH Connection"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        SizeToContent="WidthAndHeight"
+        MinWidth="420"
+        MaxWidth="500"
+        FontFamily="{StaticResource UiFontFamily}"
+        Background="{DynamicResource SurfaceContainerBrush}">
+
+    <Border Padding="20" Background="{DynamicResource SurfaceContainerBrush}">
+        <StackPanel Spacing="14">
+            <StackPanel Spacing="2">
+                <TextBlock x:Name="ProfileTitleText" Classes="title-lg" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="Choose which saved secrets to include in the exported .json file:"
+                           Classes="body-sm"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+
+            <StackPanel x:Name="OptionsPanel" Spacing="10">
+                <Border x:Name="SshKeyOptionRow"
+                        Background="{DynamicResource SurfaceLowBrush}"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="12,10">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="Include SSH key" FontSize="13" FontWeight="SemiBold" />
+                            <TextBlock x:Name="SshKeyLabelText"
+                                       Classes="mono-sm"
+                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="IncludeSshKeyToggle"
+                                      Grid.Column="1"
+                                      IsChecked="False"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
+                <Border x:Name="PasswordOptionRow"
+                        Background="{DynamicResource SurfaceLowBrush}"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="12,10">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="Include password" FontSize="13" FontWeight="SemiBold" />
+                            <TextBlock Text="Embeds the saved SSH password in plaintext inside the JSON file"
+                                       Classes="body-sm"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="IncludePasswordToggle"
+                                      Grid.Column="1"
+                                      IsChecked="False"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
+                <Border x:Name="TotpOptionRow"
+                        Background="{DynamicResource SurfaceLowBrush}"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="12,10">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="Include TOTP key" FontSize="13" FontWeight="SemiBold" />
+                            <TextBlock Text="Embeds the saved 2FA TOTP seed inside the JSON file"
+                                       Classes="body-sm"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="IncludeTotpToggle"
+                                      Grid.Column="1"
+                                      IsChecked="False"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+
+            <TextBlock x:Name="NoSecretsNoteText"
+                       IsVisible="False"
+                       Classes="body-sm"
+                       Text="This connection has no saved SSH key, password, or TOTP key. Connection settings, host details, algorithms, and port forwards will be exported."
+                       TextWrapping="Wrap" />
+
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        Spacing="8"
+                        Margin="0,4,0,0">
+                <Button Content="Cancel" Click="OnCancelClicked" />
+                <Button Classes="accent" Content="Export..." Click="OnExportClicked" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

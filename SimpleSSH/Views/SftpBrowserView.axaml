@@ -1,0 +1,594 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SimpleSSH.Core.ViewModels"
+             xmlns:models="using:SimpleSSH.Core.Models"
+             x:Class="SimpleSSH.Views.SftpBrowserView"
+             x:Name="RootSftpView"
+             x:DataType="vm:SftpSessionViewModel"
+             Background="{DynamicResource SurfaceBrush}">
+
+    <Grid ColumnDefinitions="Auto,*">
+
+        <!-- Left Collapsible SFTP Session Sidebar (Collapsed 56px by default) -->
+        <Border Grid.Column="0"
+                Width="56"
+                IsVisible="{Binding !IsSidebarExpanded}"
+                Background="{DynamicResource SurfaceLowBrush}"
+                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="8,12">
+            <Grid RowDefinitions="*,Auto">
+                <StackPanel Grid.Row="0" Spacing="10" HorizontalAlignment="Center">
+                    <Button Classes="pill"
+                            Width="36"
+                            Height="32"
+                            MinWidth="36"
+                            MinHeight="32"
+                            Padding="0"
+                            ToolTip.Tip="Expand SFTP panel"
+                            Command="{Binding ToggleSidebarCommand}">
+                        <PathIcon Data="{StaticResource IconChevronRight}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceBrush}" />
+                    </Button>
+
+                    <Border Width="36"
+                            Height="36"
+                            CornerRadius="8"
+                            Background="{DynamicResource SurfaceContainerBrush}"
+                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="1"
+                            ToolTip.Tip="{Binding EndpointLabel}">
+                        <Grid>
+                            <Border Width="10"
+                                    Height="10"
+                                    CornerRadius="5"
+                                    IsVisible="{Binding IsConnected}"
+                                    Background="{DynamicResource SuccessBrush}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                            <Border Width="10"
+                                    Height="10"
+                                    CornerRadius="5"
+                                    IsVisible="{Binding !IsConnected}"
+                                    Background="{DynamicResource OutlineBrush}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <Border Height="1" Background="{DynamicResource OutlineVariantBrush}" Margin="2,2" />
+
+                    <Button Classes="rail-icon active"
+                            ToolTip.Tip="SFTP Browser (Active)">
+                        <PathIcon Data="{StaticResource IconFolderOpen}" Width="16" Height="16" Foreground="{DynamicResource OnPrimaryBrush}" />
+                    </Button>
+
+                    <Button Classes="rail-icon"
+                            ToolTip.Tip="Refresh Both Panes"
+                            Command="{Binding RefreshBothCommand}">
+                        <PathIcon Data="{StaticResource IconSync}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                    </Button>
+
+                    <Button Classes="rail-icon"
+                            ToolTip.Tip="Reconnect SFTP"
+                            Command="{Binding ReconnectCommand}">
+                        <PathIcon Data="{StaticResource IconRefresh}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                    </Button>
+                </StackPanel>
+
+                <Border Grid.Row="1"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="0,10,0,0"
+                        HorizontalAlignment="Center">
+                    <Button Classes="danger"
+                            Width="36"
+                            Height="36"
+                            MinWidth="36"
+                            MinHeight="36"
+                            Padding="0"
+                            ToolTip.Tip="Disconnect &amp; Close SFTP"
+                            Command="{Binding DisconnectSessionCommand}">
+                        <PathIcon Data="{StaticResource IconLinkOff}" Width="16" Height="16" Foreground="{DynamicResource OnErrorContainerBrush}" />
+                    </Button>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Expanded Left SFTP Session Sidebar (256px) -->
+        <Border Grid.Column="0"
+                Width="256"
+                IsVisible="{Binding IsSidebarExpanded}"
+                Background="{DynamicResource SurfaceLowBrush}"
+                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="12">
+            <Grid RowDefinitions="*,Auto">
+                <StackPanel Grid.Row="0" Spacing="14">
+                    <Grid ColumnDefinitions="*,Auto" Margin="2,0">
+                        <TextBlock Grid.Column="0"
+                                   Classes="label-sm"
+                                   Text="SFTP SESSION"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Classes="pill"
+                                MinHeight="28"
+                                Padding="8,2"
+                                ToolTip.Tip="Collapse SFTP panel"
+                                Command="{Binding ToggleSidebarCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <PathIcon Data="{StaticResource IconChevronLeft}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                <TextBlock Text="Collapse" FontSize="11" Foreground="{DynamicResource OnSurfaceVariantBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <Border Background="{DynamicResource SurfaceContainerBrush}"
+                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="12">
+                        <StackPanel Spacing="6">
+                            <TextBlock Classes="title-md"
+                                       Text="{Binding ProfileName}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Classes="mono-sm"
+                                       Text="{Binding EndpointLabel}"
+                                       Foreground="{DynamicResource PrimaryBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock FontSize="11"
+                                       Text="{Binding StatusText}"
+                                       Foreground="{DynamicResource SuccessBrush}" />
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="label-sm" Text="SFTP ACTIONS" Margin="6,2,6,4" />
+
+                        <Button Classes="pill"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Left"
+                                MinHeight="34"
+                                Padding="10,6"
+                                Command="{Binding RefreshBothCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <PathIcon Data="{StaticResource IconSync}" Width="15" Height="15" Foreground="{DynamicResource PrimaryBrush}" />
+                                <TextBlock Text="Refresh Both" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Classes="nav-item"
+                                Command="{Binding ReconnectCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <PathIcon Data="{StaticResource IconRefresh}" Width="15" Height="15" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                <TextBlock Text="Reconnect" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </StackPanel>
+
+                <Border Grid.Row="1"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="0,12,0,0">
+                    <Button Classes="danger"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Padding="10,6"
+                            Command="{Binding DisconnectSessionCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <PathIcon Data="{StaticResource IconLinkOff}" Width="15" Height="15" Foreground="{DynamicResource OnErrorContainerBrush}" />
+                            <TextBlock Text="Disconnect" FontWeight="SemiBold" Foreground="{DynamicResource OnErrorContainerBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Right Main SFTP Workspace -->
+        <Grid Grid.Column="1"
+              RowDefinitions="Auto,*,Auto"
+              Background="{DynamicResource SurfaceBrush}">
+
+            <!-- Row 0: Connecting Bar + Error Banner -->
+            <StackPanel Grid.Row="0" Spacing="8">
+                <ProgressBar IsIndeterminate="True"
+                             IsVisible="{Binding IsConnecting}"
+                             Height="2"
+                             Foreground="{DynamicResource PrimaryBrush}" />
+
+                <Border IsVisible="{Binding HasError}"
+                        Background="{DynamicResource ErrorContainerBrush}"
+                        BorderBrush="{DynamicResource ErrorBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Margin="16,12,16,0"
+                        Padding="14,10">
+                    <TextBlock Text="{Binding ErrorMessage}"
+                               Foreground="{DynamicResource OnErrorContainerBrush}"
+                               TextWrapping="Wrap"
+                               FontSize="12" />
+                </Border>
+            </StackPanel>
+
+            <!-- Row 1: Dual-Pane Local & Remote SFTP Explorer -->
+            <Grid Grid.Row="1"
+                  ColumnDefinitions="*,8,*"
+                  Margin="16">
+
+                <!-- Left Pane: Local Filesystem -->
+                <Border Grid.Column="0"
+                        Background="{DynamicResource SurfaceLowestBrush}"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8">
+                    <Grid RowDefinitions="Auto,*">
+                        <Border Grid.Row="0"
+                                Background="{DynamicResource SurfaceContainerBrush}"
+                                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                BorderThickness="0,0,0,1"
+                                CornerRadius="7,7,0,0"
+                                Padding="14,12">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource OnSurfaceBrush}"
+                                               Text="{Binding LocalPaneHeader}"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1"
+                                               Classes="body-sm"
+                                               FontSize="11"
+                                               Text="Double Click to upload/download.  Right Click for more options."
+                                               VerticalAlignment="Center" />
+                                </Grid>
+
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                    <Button Grid.Column="0"
+                                            Classes="pill"
+                                            Width="34"
+                                            Height="34"
+                                            MinWidth="34"
+                                            MinHeight="34"
+                                            Padding="0"
+                                            ToolTip.Tip="Parent Local Folder"
+                                            Command="{Binding NavigateLocalUpCommand}">
+                                        <PathIcon Data="{StaticResource IconArrowUp}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                    </Button>
+                                    <TextBox Grid.Column="1"
+                                             Text="{Binding LocalPath}"
+                                             MinHeight="34"
+                                             FontFamily="{StaticResource MonoFontFamily}"
+                                             FontSize="12"
+                                             KeyDown="OnLocalPathKeyDown" />
+                                    <Button Grid.Column="2"
+                                            Classes="pill"
+                                            Width="34"
+                                            Height="34"
+                                            MinWidth="34"
+                                            MinHeight="34"
+                                            Padding="0"
+                                            ToolTip.Tip="Refresh Local Folder"
+                                            Command="{Binding RefreshLocalCommand}">
+                                        <PathIcon Data="{StaticResource IconRefresh}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <ListBox x:Name="LocalListBox"
+                                 Grid.Row="1"
+                                 ItemsSource="{Binding LocalEntries}"
+                                 SelectedItem="{Binding SelectedLocalEntry}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 CornerRadius="0,0,7,7"
+                                 Padding="6"
+                                 Margin="0,0,0,2"
+                                 DoubleTapped="OnLocalListDoubleTapped">
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Transfer"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalTransferable}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).TransferLocalEntryCommand}"
+                                              CommandParameter="{Binding #LocalListBox.SelectedItem}" />
+                                    <MenuItem Header="Edit"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalFile}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).EditLocalEntryCommand}"
+                                              CommandParameter="{Binding #LocalListBox.SelectedItem}" />
+                                    <MenuItem Header="Open Folder"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalDirectory}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).OpenLocalEntryCommand}"
+                                              CommandParameter="{Binding #LocalListBox.SelectedItem}" />
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).LocalRenameMenuHeader}"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalRenameable}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RenameLocalEntryCommand}"
+                                              CommandParameter="{Binding #LocalListBox.SelectedItem}" />
+                                    <MenuItem Header="Create Folder"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).CanCreateLocalFolder}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).CreateLocalFolderCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="Refresh Local"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RefreshLocalCommand}" />
+                                    <Separator IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalDeletable}" />
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).LocalDeleteMenuHeader}"
+                                              Foreground="#FF6B6B"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalDeletable}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).DeleteLocalEntryCommand}"
+                                              CommandParameter="{Binding #LocalListBox.SelectedItem}" />
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="models:FileBrowserEntry">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="2,2">
+                                        <Panel Grid.Column="0" Width="16" Height="16" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" IsVisible="{Binding IsParentLink}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                            <PathIcon Data="{StaticResource IconFolder}" IsVisible="{Binding IsFolder}" Width="15" Height="15" Foreground="{DynamicResource PrimaryBrush}" />
+                                            <PathIcon Data="{StaticResource IconFile}" IsVisible="{Binding IsFile}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        </Panel>
+                                        <TextBlock Grid.Column="1"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding Name}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding SizeDisplay}"
+                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="3"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding ModifiedDisplay}"
+                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+
+                <GridSplitter Grid.Column="1"
+                              Background="Transparent"
+                              ResizeDirection="Columns" />
+
+                <!-- Right Pane: Remote SFTP Server -->
+                <Border Grid.Column="2"
+                        Background="{DynamicResource SurfaceLowestBrush}"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8">
+                    <Grid RowDefinitions="Auto,*">
+                        <Border Grid.Row="0"
+                                Background="{DynamicResource SurfaceContainerBrush}"
+                                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                BorderThickness="0,0,0,1"
+                                CornerRadius="7,7,0,0"
+                                Padding="14,12">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Text="{Binding RemotePaneHeader}"
+                                               Foreground="{DynamicResource PrimaryBrush}"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1"
+                                               Classes="body-sm"
+                                               FontSize="11"
+                                               Text="Double Click to upload/download.  Right Click for more options."
+                                               VerticalAlignment="Center" />
+                                </Grid>
+
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                    <Button Grid.Column="0"
+                                            Classes="pill"
+                                            Width="34"
+                                            Height="34"
+                                            MinWidth="34"
+                                            MinHeight="34"
+                                            Padding="0"
+                                            ToolTip.Tip="Parent Remote Folder"
+                                            Command="{Binding NavigateRemoteUpCommand}">
+                                        <PathIcon Data="{StaticResource IconArrowUp}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                    </Button>
+                                    <TextBox Grid.Column="1"
+                                             Text="{Binding RemotePath}"
+                                             MinHeight="34"
+                                             FontFamily="{StaticResource MonoFontFamily}"
+                                             FontSize="12"
+                                             KeyDown="OnRemotePathKeyDown" />
+                                    <Button Grid.Column="2"
+                                            Classes="pill"
+                                            Width="34"
+                                            Height="34"
+                                            MinWidth="34"
+                                            MinHeight="34"
+                                            Padding="0"
+                                            ToolTip.Tip="Refresh Remote Folder"
+                                            Command="{Binding RefreshRemoteCommand}">
+                                        <PathIcon Data="{StaticResource IconRefresh}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <ListBox x:Name="RemoteListBox"
+                                 Grid.Row="1"
+                                 ItemsSource="{Binding RemoteEntries}"
+                                 SelectedItem="{Binding SelectedRemoteEntry}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 CornerRadius="0,0,7,7"
+                                 Padding="6"
+                                 Margin="0,0,0,2"
+                                 DoubleTapped="OnRemoteListDoubleTapped">
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Transfer"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteTransferable}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).TransferRemoteEntryCommand}"
+                                              CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
+                                    <MenuItem Header="Open Folder"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteDirectory}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).OpenRemoteEntryCommand}"
+                                              CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoteRenameMenuHeader}"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteRenameable}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RenameRemoteEntryCommand}"
+                                              CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
+                                    <MenuItem Header="Create Folder"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).CanCreateRemoteFolder}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).CreateRemoteFolderCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="Refresh Remote"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RefreshRemoteCommand}" />
+                                    <Separator IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteDeletable}" />
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoteDeleteMenuHeader}"
+                                              Foreground="#FF6B6B"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteDeletable}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).DeleteRemoteEntryCommand}"
+                                              CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="models:FileBrowserEntry">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="2,2">
+                                        <Panel Grid.Column="0" Width="16" Height="16" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" IsVisible="{Binding IsParentLink}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                            <PathIcon Data="{StaticResource IconFolder}" IsVisible="{Binding IsFolder}" Width="15" Height="15" Foreground="{DynamicResource PrimaryBrush}" />
+                                            <PathIcon Data="{StaticResource IconFile}" IsVisible="{Binding IsFile}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        </Panel>
+                                        <TextBlock Grid.Column="1"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding Name}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding Permissions}"
+                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="3"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding SizeDisplay}"
+                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Row 2: Full-Width Transfer Progress Card (Shown When Transferring) -->
+            <Border Grid.Row="2"
+                    IsVisible="{Binding IsTransferring}"
+                    Margin="16,0,16,16"
+                    Classes="fluent-card"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource IconUpload}"
+                                      IsVisible="{Binding IsUploadTransfer}"
+                                      Width="16"
+                                      Height="16"
+                                      Foreground="{DynamicResource PrimaryBrush}" />
+                            <PathIcon Data="{StaticResource IconDownload}"
+                                      IsVisible="{Binding !IsUploadTransfer}"
+                                      Width="16"
+                                      Height="16"
+                                      Foreground="{DynamicResource PrimaryBrush}" />
+                            <TextBlock Classes="title-md"
+                                       Text="{Binding TransferDirectionTitle}"
+                                       VerticalAlignment="Center" />
+                            <Border Background="{DynamicResource SurfaceHighBrush}"
+                                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="8,2">
+                                <TextBlock Classes="mono-sm"
+                                           Text="{Binding TransferBatchBadge}"
+                                           Foreground="{DynamicResource PrimaryBrush}" />
+                            </Border>
+                            <TextBlock Classes="mono-sm"
+                                       Text="{Binding TransferRouteSummary}"
+                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <Button Grid.Column="1"
+                                Classes="danger"
+                                MinHeight="32"
+                                Padding="12,4"
+                                Content="Cancel Batch"
+                                Command="{Binding CancelTransferCommand}" />
+                    </Grid>
+
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0"
+                                       Classes="mono-sm"
+                                       Text="{Binding TransferCurrentFileName, StringFormat='Current file: {0}'}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="1"
+                                       Classes="mono-sm"
+                                       Text="{Binding TransferMetricsText}"
+                                       Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                        </Grid>
+
+                        <!-- Single Progress Bar (Standard Uploads / Non-Segmented Downloads) -->
+                        <ProgressBar IsVisible="{Binding !HasSegmentedProgress}"
+                                     Minimum="0"
+                                     Maximum="100"
+                                     Value="{Binding TransferProgressPercent}"
+                                     Height="8"
+                                     CornerRadius="4"
+                                     Background="{DynamicResource SurfaceLowBrush}"
+                                     Foreground="{DynamicResource PrimaryBrush}" />
+
+                        <!-- Horizontal Per-Segment Progress Bars (Segmented SFTP Downloads) -->
+                        <ItemsControl IsVisible="{Binding HasSegmentedProgress}"
+                                      ItemsSource="{Binding SegmentProgressItems}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Rows="1" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SegmentProgressItem">
+                                    <StackPanel Spacing="4" Margin="0,0,8,0">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0"
+                                                       Classes="mono-sm"
+                                                       FontSize="10"
+                                                       Text="{Binding Label}"
+                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                            <TextBlock Grid.Column="1"
+                                                       Classes="mono-sm"
+                                                       FontSize="10"
+                                                       Text="{Binding PercentText}"
+                                                       Foreground="{DynamicResource PrimaryBrush}" />
+                                        </Grid>
+                                        <ProgressBar Minimum="0"
+                                                     Maximum="100"
+                                                     Value="{Binding Percent}"
+                                                     Height="8"
+                                                     CornerRadius="4"
+                                                     Background="{DynamicResource SurfaceLowBrush}"
+                                                     Foreground="{DynamicResource PrimaryBrush}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

@@ -1,0 +1,1169 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SimpleSSH.Core.ViewModels"
+             xmlns:models="using:SimpleSSH.Core.Models"
+             xmlns:controls="using:SimpleSSH.Controls"
+             xmlns:views="using:SimpleSSH.Views"
+             x:Class="SimpleSSH.Views.MainView"
+             x:Name="RootMainView"
+             x:DataType="vm:MainViewModel"
+             Background="{DynamicResource SurfaceBrush}">
+
+    <Grid RowDefinitions="42,*">
+
+        <!-- Row 0: Native-Chrome-Friendly Windows Terminal Tab Strip -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource SurfaceLowestBrush}"
+                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="8,5,12,0">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal"
+                            Spacing="4"
+                            VerticalAlignment="Bottom">
+
+                        <ItemsControl ItemsSource="{Binding Tabs}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="4" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SshTabViewModel">
+                                    <Border Classes="tab-item"
+                                            Classes.selected="{Binding IsSelected}"
+                                            MinWidth="156"
+                                            MaxWidth="230"
+                                            Height="36"
+                                            PointerPressed="OnTabBorderPointerPressed">
+                                        <Grid RowDefinitions="2,*" ColumnDefinitions="Auto,*,Auto">
+                                            <!-- Top Active Accent Strip -->
+                                            <Border Grid.Row="0"
+                                                    Grid.ColumnSpan="3"
+                                                    Height="2"
+                                                    Background="{DynamicResource PrimaryBrush}"
+                                                    IsVisible="{Binding IsSelected}" />
+
+                                            <!-- Connection Status Dot -->
+                                            <Border Grid.Row="1"
+                                                    Grid.Column="0"
+                                                    Width="8"
+                                                    Height="8"
+                                                    CornerRadius="4"
+                                                    Background="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}"
+                                                    Margin="12,0,8,0"
+                                                    VerticalAlignment="Center" />
+
+                                            <!-- Tab Title -->
+                                            <TextBlock Grid.Row="1"
+                                                       Grid.Column="1"
+                                                       Classes="tab-title"
+                                                       Classes.selected="{Binding IsSelected}"
+                                                       Text="{Binding Title}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" />
+
+                                            <!-- Close Tab Button -->
+                                            <Button Grid.Row="1"
+                                                    Grid.Column="2"
+                                                    Classes="tab-close"
+                                                    Margin="4,0,6,0"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip.Tip="Close Tab"
+                                                    Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).CloseTabCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- New Tab & Duplicate Active Tab -->
+                        <Button Classes="tab-icon"
+                                Margin="4,0,0,5"
+                                VerticalAlignment="Center"
+                                ToolTip.Tip="New Tab"
+                                Command="{Binding NewTabCommand}">
+                            <PathIcon Data="{StaticResource IconAdd}" Width="15" Height="15" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                        </Button>
+
+                        <Button Classes="tab-icon"
+                                Margin="0,0,0,5"
+                                VerticalAlignment="Center"
+                                ToolTip.Tip="Duplicate Active Tab"
+                                Command="{Binding DuplicateTabCommand}">
+                            <PathIcon Data="{StaticResource IconDuplicate}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                        </Button>
+                    </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Row 1: Main Workspace Area -->
+        <Grid Grid.Row="1">
+
+            <!-- Mode A: WinUI NavigationView Split Shell (Launcher, Port Forwards, Settings, Edit Profile) -->
+            <Grid x:Name="WorkbenchShellGrid"
+                  IsVisible="{Binding ShowWorkbenchNavSidebar}"
+                  ColumnDefinitions="Auto,*">
+
+                <!-- Left Mica NavigationView Sidebar -->
+                <Border x:Name="NavSidebarBorder"
+                        Grid.Column="0"
+                        ZIndex="10"
+                        Width="288"
+                        IsVisible="{Binding IsNavSidebarOpen}"
+                        Background="{DynamicResource SurfaceLowBrush}"
+                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                        BorderThickness="0,0,1,0">
+                    <Grid RowDefinitions="Auto,*,Auto" Margin="14,16">
+
+                        <!-- Sidebar Top Header: Connections + New + Conditional Filter -->
+                        <StackPanel Grid.Row="0" Spacing="10" Margin="2,0,2,12">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0"
+                                           Classes="title-lg"
+                                           Text="Connections"
+                                           VerticalAlignment="Center"
+                                           PointerPressed="OnConnectionsHeaderPointerPressed" />
+                                <Button Grid.Column="1"
+                                        Classes="pill"
+                                        MinHeight="30"
+                                        Padding="10,4"
+                                        ToolTip.Tip="Create New Profile"
+                                        Command="{Binding CreateNewProfileCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <PathIcon Data="{StaticResource IconAdd}" Width="13" Height="13" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                        <TextBlock Text="New" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <Grid IsVisible="{Binding ShowProfileSearchBox}"
+                                  ColumnDefinitions="*,Auto"
+                                  ColumnSpacing="6">
+                                <TextBox Grid.Column="0"
+                                         Text="{Binding ProfileSearchQuery}"
+                                         MinHeight="32"
+                                         Padding="10,5"
+                                         FontSize="12"
+                                         PlaceholderText="Filter connections..." />
+                                <Button Grid.Column="1"
+                                        Classes="tab-icon"
+                                        IsVisible="{Binding HasProfileSearchQuery}"
+                                        ToolTip.Tip="Clear filter"
+                                        Command="{Binding ClearProfileSearchCommand}">
+                                    <PathIcon Data="{StaticResource IconClose}" Width="11" Height="11" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- Scrollable Saved Profiles & Local Shells -->
+                        <ScrollViewer x:Name="SidebarProfilesScrollViewer"
+                                      Grid.Row="1"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Spacing="18">
+
+                                <!-- Encrypted Storage Unlock Banner -->
+                                <Border IsVisible="{Binding IsStorageLocked}"
+                                        Background="{DynamicResource SurfaceContainerBrush}"
+                                        BorderBrush="{DynamicResource WarningBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="12">
+                                    <StackPanel Spacing="8">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <PathIcon Data="{StaticResource IconLock}" Width="14" Height="14" Foreground="{DynamicResource WarningBrush}" />
+                                            <TextBlock Text="Encrypted vault is locked"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource WarningBrush}" />
+                                        </StackPanel>
+                                        <Button Classes="accent"
+                                                MinHeight="32"
+                                                Content="Unlock Profiles..."
+                                                Command="{Binding UnlockStorageCommand}" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- SAVED PROFILES Section -->
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnDefinitions="*,Auto" Margin="6,0,6,2">
+                                        <TextBlock Grid.Column="0" Classes="label-sm" Text="SAVED PROFILES" />
+                                        <TextBlock Grid.Column="1"
+                                                   Classes="body-sm"
+                                                   Text="{Binding FilteredSavedProfiles.Count}" />
+                                    </Grid>
+
+                                    <TextBlock IsVisible="{Binding !SavedProfiles.Count}"
+                                               Classes="body-sm"
+                                               Text="No saved profiles yet. Connect directly on the right or click + New."
+                                               TextWrapping="Wrap"
+                                               Margin="6,4" />
+
+                                    <TextBlock IsVisible="{Binding HasNoMatchingProfiles}"
+                                               Classes="body-sm"
+                                               Text="No connections match your filter."
+                                               TextWrapping="Wrap"
+                                               Margin="6,4" />
+
+                                    <ItemsControl ItemsSource="{Binding FilteredSavedProfiles}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Spacing="4" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="models:SshConnectionProfile">
+                                                <Border Classes="profile-item"
+                                                        Classes.selected="{Binding IsSelectedInWorkbench}"
+                                                        PointerPressed="OnProfileCardPointerPressed">
+                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                <Border Width="7"
+                                                                        Height="7"
+                                                                        CornerRadius="4"
+                                                                        IsVisible="{Binding IsConnected}"
+                                                                        Background="{DynamicResource SuccessBrush}"
+                                                                        VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding Name}"
+                                                                           FontSize="13"
+                                                                           FontWeight="SemiBold"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                            <TextBlock Classes="mono-sm"
+                                                                       Text="{Binding DisplayEndpoint}"
+                                                                       Foreground="{DynamicResource PrimaryBrush}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="1"
+                                                                    Orientation="Horizontal"
+                                                                    Spacing="4"
+                                                                    VerticalAlignment="Center">
+                                                            <Button Classes="tab-icon"
+                                                                    Width="28"
+                                                                    Height="28"
+                                                                    ToolTip.Tip="Connect Profile"
+                                                                    Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).ConnectProfileCommand}"
+                                                                    CommandParameter="{Binding}">
+                                                                <PathIcon Data="{StaticResource IconPlay}" Width="12" Height="12" Foreground="{DynamicResource SuccessBrush}" />
+                                                            </Button>
+                                                            <Button Classes="tab-icon"
+                                                                    Width="28"
+                                                                    Height="28"
+                                                                    ToolTip.Tip="Edit Profile Options"
+                                                                    Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).EditSelectedProfileCommand}"
+                                                                    CommandParameter="{Binding}">
+                                                                <PathIcon Data="{StaticResource IconEdit}" Width="12" Height="12" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+
+                                <!-- LOCAL SHELLS Section -->
+                                <StackPanel Spacing="6">
+                                    <TextBlock Classes="label-sm" Text="LOCAL SHELLS" Margin="6,0,6,2" />
+                                    <Border Classes="profile-item"
+                                            PointerPressed="OnLocalShellCardPointerPressed">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                            <PathIcon Grid.Column="0"
+                                                      Data="{StaticResource IconTerminal}"
+                                                      Width="18"
+                                                      Height="18"
+                                                      Foreground="{DynamicResource PrimaryBrush}"
+                                                      VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding LocalShellSummary}"
+                                                           FontSize="13"
+                                                           FontWeight="SemiBold" />
+                                                <TextBlock Classes="mono-sm"
+                                                           Text="{Binding LocalShellCommandDisplay}"
+                                                           Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <Button Grid.Column="2"
+                                                    Classes="tab-icon"
+                                                    Width="28"
+                                                    Height="28"
+                                                    ToolTip.Tip="Open Local Terminal Tab"
+                                                    Command="{Binding OpenLocalTerminalCommand}">
+                                                <PathIcon Data="{StaticResource IconPlay}" Width="12" Height="12" Foreground="{DynamicResource SuccessBrush}" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+
+                                <TextBlock Text="{Binding ProfileStatusMessage}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SuccessBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="6,0"
+                                           IsVisible="{Binding HasProfileStatusMessage}" />
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- Bottom Utility Navigation -->
+                        <Border Grid.Row="2"
+                                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                BorderThickness="0,1,0,0"
+                                Padding="0,12,0,0"
+                                Margin="0,12,0,0">
+                            <StackPanel Spacing="4">
+                                <Button Classes="nav-item"
+                                        Classes.selected="{Binding IsMainRoute}"
+                                        Command="{Binding NavigateToConnectionsCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <PathIcon Data="{StaticResource IconTerminal}" Width="16" Height="16" Foreground="{DynamicResource PrimaryBrush}" />
+                                        <TextBlock Text="New Connection" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Classes="nav-item"
+                                        Classes.selected="{Binding IsPortForwardsOpen}"
+                                        Command="{Binding OpenPortForwardsCommand}">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <PathIcon Grid.Column="0" Data="{StaticResource IconLan}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        <TextBlock Grid.Column="1" Text="Port Forwards" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                                        <Border Grid.Column="2"
+                                                Background="{DynamicResource SurfaceHighestBrush}"
+                                                CornerRadius="10"
+                                                Padding="7,1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding ActivePortForwardCount}"
+                                                       FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource SuccessBrush}" />
+                                        </Border>
+                                    </Grid>
+                                </Button>
+
+                                <Button Classes="nav-item"
+                                        Classes.selected="{Binding IsKeyManagerOpen}"
+                                        Command="{Binding OpenKeyManagerCommand}">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <PathIcon Grid.Column="0" Data="{StaticResource IconKey}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        <TextBlock Grid.Column="1" Text="Key Manager" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                                        <Border Grid.Column="2"
+                                                Background="{DynamicResource SurfaceHighestBrush}"
+                                                CornerRadius="10"
+                                                Padding="7,1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding ManagedKeys.Count}"
+                                                       FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        </Border>
+                                    </Grid>
+                                </Button>
+
+                                <Button Classes="nav-item"
+                                        Classes.selected="{Binding IsSettingsOpen}"
+                                        Command="{Binding OpenSettingsCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <PathIcon Data="{StaticResource IconSettings}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        <TextBlock Text="Application Settings" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- Right Content Canvas -->
+                <Grid x:Name="WorkbenchContentGrid" Grid.Column="1" Background="{DynamicResource SurfaceBrush}">
+
+                    <!-- Connections Workbench Detail Canvas -->
+                    <Grid IsVisible="{Binding IsMainRoute}">
+                        <ScrollViewer DataContext="{Binding SelectedTab}"
+                                      x:DataType="vm:SshTabViewModel">
+                            <StackPanel MaxWidth="920"
+                                    HorizontalAlignment="Stretch"
+                                    Margin="28,24"
+                                    Spacing="20">
+
+                            <!-- Detail Canvas Header -->
+                            <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="0,0,0,16">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Classes="headline-lg"
+                                                   Text="{Binding WorkbenchHeaderTitle}" />
+                                        <TextBlock Classes="mono-sm"
+                                                   Text="{Binding SshCommandPreview}"
+                                                   Foreground="{DynamicResource PrimaryBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                Spacing="8"
+                                                VerticalAlignment="Center">
+                                        <ProgressBar IsIndeterminate="True"
+                                                     IsVisible="{Binding IsConnecting}"
+                                                     Width="76"
+                                                     Height="4"
+                                                     Foreground="{DynamicResource PrimaryBrush}"
+                                                     VerticalAlignment="Center" />
+
+                                        <Button IsVisible="{Binding CanOpenAdvancedEdit}"
+                                                Content="Advanced..."
+                                                ToolTip.Tip="Edit algorithms, proxies, host keys, and PTY options"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).OpenActiveProfileEditCommand}" />
+
+                                        <Button Content="Import"
+                                                ToolTip.Tip="Import an exported SSH connection (.json)"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).ImportConnectionProfileCommand}" />
+
+                                        <Button Content="Save Profile"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).SaveActiveTabProfileCommand}" />
+
+                                        <Button Classes="accent"
+                                                Command="{Binding ConnectCommand}"
+                                                IsEnabled="{Binding CanConnect}">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <PathIcon Data="{StaticResource IconPlay}" Width="14" Height="14" Foreground="{DynamicResource OnPrimaryContainerBrush}" />
+                                                <TextBlock Text="Connect" FontWeight="SemiBold" Foreground="{DynamicResource OnPrimaryContainerBrush}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- Inline Error Alert -->
+                            <Border IsVisible="{Binding HasError}"
+                                    Background="{DynamicResource ErrorContainerBrush}"
+                                    BorderBrush="{DynamicResource ErrorBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="14,10">
+                                <TextBlock Text="{Binding ErrorMessage}"
+                                           Foreground="{DynamicResource OnErrorContainerBrush}"
+                                           TextWrapping="Wrap"
+                                           FontSize="12" />
+                            </Border>
+
+                            <!-- Card 1: HOST & IDENTITY -->
+                            <Border Classes="fluent-card">
+                                <StackPanel Spacing="16">
+                                    <TextBlock Classes="label-sm" Text="HOST &amp; IDENTITY" />
+
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="Quick SSH Command" FontSize="12" FontWeight="Medium" />
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding QuickCommandInput}"
+                                                     FontFamily="{StaticResource MonoFontFamily}"
+                                                     PlaceholderText="ssh user@hostname -p 22"
+                                                     KeyDown="OnQuickCommandKeyDown" />
+                                            <Button Grid.Column="1"
+                                                    Content="Parse"
+                                                    Command="{Binding ParseQuickCommandCommand}" />
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <Grid ColumnDefinitions="*,120" ColumnSpacing="14">
+                                        <StackPanel Grid.Column="0" Spacing="6">
+                                            <TextBlock Text="Host / IP Address" FontSize="12" FontWeight="Medium" />
+                                            <TextBox Text="{Binding Host}"
+                                                     FontFamily="{StaticResource MonoFontFamily}"
+                                                     PlaceholderText="192.168.1.10 or server.example.com" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Spacing="6">
+                                            <TextBlock Text="Port" FontSize="12" FontWeight="Medium" />
+                                            <TextBox Text="{Binding Port}"
+                                                     FontFamily="{StaticResource MonoFontFamily}"
+                                                     PlaceholderText="22" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="Username" FontSize="12" FontWeight="Medium" />
+                                        <TextBox Text="{Binding Username}"
+                                                 FontFamily="{StaticResource MonoFontFamily}"
+                                                 PlaceholderText="ubuntu" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card 2: AUTHENTICATION -->
+                            <Border Classes="fluent-card">
+                                <StackPanel Spacing="16">
+                                    <TextBlock Classes="label-sm" Text="AUTHENTICATION" />
+
+                                    <WrapPanel Orientation="Horizontal">
+                                        <Button Content="Password"
+                                                Classes.active-toggle="{Binding UsePasswordAuth}"
+                                                Command="{Binding TogglePasswordAuthCommand}"
+                                                MinHeight="32"
+                                                Margin="0,0,8,4" />
+                                        <Button Content="Private Key"
+                                                Classes.active-toggle="{Binding UsePrivateKey}"
+                                                Command="{Binding TogglePrivateKeyAuthCommand}"
+                                                MinHeight="32"
+                                                Margin="0,0,8,4" />
+                                        <Button Content="2FA TOTP"
+                                                Classes.active-toggle="{Binding UseTotp}"
+                                                Command="{Binding ToggleTotpAuthCommand}"
+                                                MinHeight="32"
+                                                Margin="0,0,8,4" />
+                                    </WrapPanel>
+
+                                    <!-- Password Field -->
+                                    <StackPanel Spacing="6" IsVisible="{Binding UsePasswordAuth}">
+                                        <TextBlock Text="Password" FontSize="12" FontWeight="Medium" />
+                                        <TextBox Text="{Binding Password}"
+                                                 PasswordChar="●"
+                                                 PlaceholderText="Enter password (or leave blank to prompt)"
+                                                 KeyDown="OnConnectFieldKeyDown" />
+                                    </StackPanel>
+
+                                    <!-- Private Key Dropdown -->
+                                    <StackPanel Spacing="8" IsVisible="{Binding UsePrivateKey}">
+                                        <TextBlock Text="SSH Private Key" FontSize="12" FontWeight="Medium" />
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <ComboBox Grid.Column="0"
+                                                      ItemsSource="{Binding AvailableKeys}"
+                                                      SelectedItem="{Binding SelectedPrivateKey}"
+                                                      PlaceholderText="Select a managed SSH key...">
+                                                <ComboBox.ItemTemplate>
+                                                    <DataTemplate x:DataType="models:ManagedSshKey">
+                                                        <TextBlock Text="{Binding DisplayLabel}" TextTrimming="CharacterEllipsis" />
+                                                    </DataTemplate>
+                                                </ComboBox.ItemTemplate>
+                                            </ComboBox>
+                                            <Button Grid.Column="1"
+                                                    Content="Manage Keys..."
+                                                    Command="{Binding ManageKeysCommand}" />
+                                        </Grid>
+                                        <TextBlock IsVisible="{Binding !HasAvailableKeys}"
+                                                   Classes="body-sm"
+                                                   Text="No SSH keys in vault yet. Click 'Manage Keys...' to create or import keys in Settings."
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+
+                                    <!-- 2FA TOTP Field -->
+                                    <StackPanel Spacing="6" IsVisible="{Binding UseTotp}">
+                                        <TextBlock Text="TOTP Seed / Secret (optional)" FontSize="12" FontWeight="Medium" />
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding TotpSecret}"
+                                                     PasswordChar="●"
+                                                     RevealPassword="{Binding !IsTotpSecretHidden}"
+                                                     FontFamily="{StaticResource MonoFontFamily}"
+                                                     PlaceholderText="Leave blank to prompt on connect (Base32 or otpauth://)"
+                                                     KeyDown="OnConnectFieldKeyDown" />
+                                            <Button Grid.Column="1"
+                                                    Content="{Binding TotpSecretToggleText}"
+                                                    Command="{Binding ToggleTotpSecretVisibilityCommand}" />
+                                        </Grid>
+                                        <TextBlock Classes="body-sm"
+                                                   Text="Leave blank to prompt when connecting. Enter a Base32 secret or otpauth:// URI to auto-fill codes."
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- Route Subviews Inside NavigationView Detail Area -->
+                    <Grid IsVisible="{Binding IsEditProfileOpen}">
+                        <views:EditProfileView x:Name="EditProfileSubView" />
+                    </Grid>
+
+                    <Grid IsVisible="{Binding IsSettingsOpen}">
+                        <views:SettingsView x:Name="SettingsSubView" />
+                    </Grid>
+
+                    <Grid IsVisible="{Binding IsPortForwardsOpen}">
+                        <views:PortForwardsView x:Name="PortForwardsSubView" />
+                    </Grid>
+
+                    <Grid IsVisible="{Binding IsKeyManagerOpen}">
+                        <views:KeyManagerView x:Name="KeyManagerSubView" />
+                    </Grid>
+                </Grid>
+            </Grid>
+
+            <!-- Mode B, C, D & E: Active Terminal, SFTP, Port Forwards, and Edit Profile Tabs -->
+            <Grid IsVisible="{Binding IsMainRoute}">
+                <Grid DataContext="{Binding SelectedTab}"
+                      x:DataType="vm:SshTabViewModel">
+
+                    <!-- Mode B: Active Terminal Workspace (Collapsible Session Sidebar + Skia Terminal) -->
+                    <Grid IsVisible="{Binding IsTerminalViewVisible}"
+                          ColumnDefinitions="Auto,*">
+
+                    <!-- Expanded Session Sidebar (272px) -->
+                    <Border Grid.Column="0"
+                            Width="272"
+                            IsVisible="{Binding #RootMainView.((vm:MainViewModel)DataContext).IsSessionSidebarExpanded}"
+                            Background="{DynamicResource SurfaceLowBrush}"
+                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="0,0,1,0"
+                            Padding="12">
+                        <Grid RowDefinitions="*,Auto">
+                            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="14">
+
+                                    <!-- Collapse Header -->
+                                    <Grid ColumnDefinitions="*,Auto" Margin="2,0">
+                                        <TextBlock Grid.Column="0"
+                                                   Classes="label-sm"
+                                                   Text="SESSION"
+                                                   VerticalAlignment="Center" />
+                                        <Button Grid.Column="1"
+                                                Classes="pill"
+                                                MinHeight="28"
+                                                Padding="8,2"
+                                                ToolTip.Tip="Collapse session panel"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).ToggleSessionSidebarCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                <PathIcon Data="{StaticResource IconChevronLeft}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Collapse" FontSize="11" Foreground="{DynamicResource OnSurfaceVariantBrush}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+
+                                    <!-- Active Connection Card -->
+                                    <Border Background="{DynamicResource SurfaceContainerBrush}"
+                                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="12">
+                                        <StackPanel Spacing="8">
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                                <Border Grid.Column="0"
+                                                        Width="9"
+                                                        Height="9"
+                                                        CornerRadius="5"
+                                                        Background="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}"
+                                                        VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="1"
+                                                           Classes="title-md"
+                                                           Text="{Binding Title}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                                <Border Grid.Column="2"
+                                                        Background="{DynamicResource SurfaceHighBrush}"
+                                                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,2">
+                                                    <TextBlock Text="{Binding StatusText}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}" />
+                                                </Border>
+                                            </Grid>
+
+                                            <TextBlock Classes="mono-sm"
+                                                       Text="{Binding EndpointLabel}"
+                                                       Foreground="{DynamicResource PrimaryBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+
+                                            <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                                    BorderThickness="0,1,0,0"
+                                                    Padding="0,8,0,0">
+                                                <StackPanel Spacing="3">
+                                                    <TextBlock Classes="mono-sm"
+                                                               Text="{Binding ServerBanner}"
+                                                               Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Classes="mono-sm"
+                                                               Text="{Binding TerminalEncodingAndDimensions}"
+                                                               Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <Button Classes="link-success"
+                                                            IsVisible="{Binding HasActiveForwardsForSession}"
+                                                            ToolTip.Tip="Open Port Forwards in a new tab"
+                                                            Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).OpenPortForwardsInNewTabCommand}">
+                                                        <TextBlock Classes="mono-sm"
+                                                                   Text="{Binding ActiveForwardsSummary}"
+                                                                   Foreground="{DynamicResource SuccessBrush}"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                    </Button>
+                                                    <TextBlock IsVisible="{Binding HasError}"
+                                                               FontSize="11"
+                                                               Text="{Binding ErrorMessage}"
+                                                               Foreground="{DynamicResource ErrorBrush}"
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- SESSION ACTIONS -->
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Classes="label-sm" Text="SESSION ACTIONS" Margin="6,2,6,4" />
+
+                                        <Button Classes="accent"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                IsVisible="{Binding ShowFillPasswordButton}"
+                                                ToolTip.Tip="Send current session password to the detected prompt"
+                                                Command="{Binding FillSessionPasswordCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconKey}" Width="16" Height="16" Foreground="{DynamicResource OnPrimaryContainerBrush}" />
+                                                <TextBlock Text="Fill Password" FontWeight="SemiBold" Foreground="{DynamicResource OnPrimaryContainerBrush}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                IsVisible="{Binding ShowSaveConnectionButton}"
+                                                ToolTip.Tip="Save this Quick Connect session as a profile"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).SaveActiveTabProfileCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconSave}" Width="16" Height="16" Foreground="{DynamicResource PrimaryBrush}" />
+                                                <TextBlock Text="Save Connection" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                IsVisible="{Binding ShowSftpToolbarButton}"
+                                                ToolTip.Tip="Open Dual-Pane SFTP Browser in New Tab"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).OpenSftpForActiveTabCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconFolderOpen}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="SFTP" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                IsVisible="{Binding ShowEditProfileButton}"
+                                                ToolTip.Tip="Edit this profile in a new tab"
+                                                Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).OpenEditProfileInNewTabCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconEdit}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Edit Profile" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                Command="{Binding ClearTerminalCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconClear}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Clear" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                Click="OnCopyTerminalOutputClicked">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconCopy}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Copy Output" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                Click="OnPasteToTerminalClicked"
+                                                IsEnabled="{Binding IsConnected}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconPaste}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Paste" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                Command="{Binding ReconnectCommand}"
+                                                IsEnabled="{Binding CanConnect}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconRefresh}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Reconnect" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <!-- Bottom Destructive Disconnect -->
+                            <Border Grid.Row="1"
+                                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="0,1,0,0"
+                                    Padding="0,12,0,0"
+                                    Margin="0,12,0,0">
+                                <Button Classes="danger"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Left"
+                                        Padding="10,6"
+                                        Command="{Binding DisconnectCommand}"
+                                        IsEnabled="{Binding IsConnected}">
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <PathIcon Data="{StaticResource IconLinkOff}" Width="16" Height="16" Foreground="{DynamicResource OnErrorContainerBrush}" />
+                                        <TextBlock Text="Disconnect" FontWeight="SemiBold" Foreground="{DynamicResource OnErrorContainerBrush}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <!-- Collapsed Left Session Icon Rail (56px) -->
+                    <Border Grid.Column="0"
+                            Width="56"
+                            IsVisible="{Binding !#RootMainView.((vm:MainViewModel)DataContext).IsSessionSidebarExpanded}"
+                            Background="{DynamicResource SurfaceLowBrush}"
+                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="0,0,1,0"
+                            Padding="8,12">
+                        <Grid RowDefinitions="*,Auto">
+                            <StackPanel Grid.Row="0" Spacing="10" HorizontalAlignment="Center">
+                                <Button Classes="pill"
+                                        Width="36"
+                                        Height="32"
+                                        MinWidth="36"
+                                        MinHeight="32"
+                                        Padding="0"
+                                        ToolTip.Tip="Expand session panel"
+                                        Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).ToggleSessionSidebarCommand}">
+                                    <PathIcon Data="{StaticResource IconChevronRight}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                </Button>
+
+                                <Border Width="36"
+                                        Height="36"
+                                        CornerRadius="8"
+                                        Background="{DynamicResource SurfaceContainerBrush}"
+                                        BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                        BorderThickness="1"
+                                        ToolTip.Tip="{Binding EndpointLabel}">
+                                    <Border Width="10"
+                                            Height="10"
+                                            CornerRadius="5"
+                                            Background="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                </Border>
+
+                                <Border Height="1" Background="{DynamicResource OutlineVariantBrush}" Margin="2,2" />
+
+                                <Button Classes="rail-icon active"
+                                        IsVisible="{Binding ShowFillPasswordButton}"
+                                        ToolTip.Tip="Fill Password"
+                                        Command="{Binding FillSessionPasswordCommand}">
+                                    <PathIcon Data="{StaticResource IconKey}" Width="16" Height="16" Foreground="{DynamicResource OnPrimaryBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        IsVisible="{Binding ShowSaveConnectionButton}"
+                                        ToolTip.Tip="Save Connection"
+                                        Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).SaveActiveTabProfileCommand}">
+                                    <PathIcon Data="{StaticResource IconSave}" Width="16" Height="16" Foreground="{DynamicResource PrimaryBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        IsVisible="{Binding ShowSftpToolbarButton}"
+                                        ToolTip.Tip="Open SFTP"
+                                        Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).OpenSftpForActiveTabCommand}">
+                                    <PathIcon Data="{StaticResource IconFolderOpen}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        IsVisible="{Binding ShowEditProfileButton}"
+                                        ToolTip.Tip="Edit Profile"
+                                        Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).OpenEditProfileInNewTabCommand}">
+                                    <PathIcon Data="{StaticResource IconEdit}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        ToolTip.Tip="Clear Output"
+                                        Command="{Binding ClearTerminalCommand}">
+                                    <PathIcon Data="{StaticResource IconClear}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        ToolTip.Tip="Copy Output"
+                                        Click="OnCopyTerminalOutputClicked">
+                                    <PathIcon Data="{StaticResource IconCopy}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        ToolTip.Tip="Paste"
+                                        Click="OnPasteToTerminalClicked"
+                                        IsEnabled="{Binding IsConnected}">
+                                    <PathIcon Data="{StaticResource IconPaste}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        ToolTip.Tip="Reconnect"
+                                        Command="{Binding ReconnectCommand}"
+                                        IsEnabled="{Binding CanConnect}">
+                                    <PathIcon Data="{StaticResource IconRefresh}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+                            </StackPanel>
+
+                            <Border Grid.Row="1"
+                                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="0,1,0,0"
+                                    Padding="0,10,0,0"
+                                    HorizontalAlignment="Center">
+                                <Button Classes="danger"
+                                        Width="36"
+                                        Height="36"
+                                        MinWidth="36"
+                                        MinHeight="36"
+                                        Padding="0"
+                                        ToolTip.Tip="Disconnect"
+                                        Command="{Binding DisconnectCommand}"
+                                        IsEnabled="{Binding IsConnected}">
+                                    <PathIcon Data="{StaticResource IconLinkOff}" Width="16" Height="16" Foreground="{DynamicResource OnErrorContainerBrush}" />
+                                </Button>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <!-- Right Main Terminal Canvas -->
+                    <Grid Grid.Column="1"
+                          RowDefinitions="Auto,*,Auto"
+                          Background="{DynamicResource SurfaceLowestBrush}">
+
+                        <!-- Inline Authentication Prompt Bar (2FA TOTP / Password / Keyboard-Interactive) -->
+                        <Border Grid.Row="0"
+                                IsVisible="{Binding IsAuthPromptVisible}"
+                                Background="{DynamicResource SurfaceContainerBrush}"
+                                BorderBrush="{DynamicResource PrimaryBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Margin="12,10,12,4"
+                                Padding="14,10">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="{Binding AuthPromptInstruction}"
+                                           IsVisible="{Binding HasAuthPromptInstruction}"
+                                           Classes="body-sm"
+                                           TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                                    <TextBlock Grid.Column="0"
+                                               Classes="mono-md"
+                                               Text="{Binding AuthPromptLabel}"
+                                               VerticalAlignment="Center" />
+                                    <TextBox x:Name="AuthPromptEntry"
+                                             Grid.Column="1"
+                                             Text="{Binding AuthPromptInput}"
+                                             PlaceholderText="{Binding AuthPromptPlaceholder}"
+                                             FontFamily="{StaticResource MonoFontFamily}"
+                                             KeyDown="OnAuthPromptKeyDown"
+                                             VerticalAlignment="Center" />
+                                    <Button Grid.Column="2"
+                                            Classes="accent"
+                                            Content="{Binding AuthPromptSubmitText}"
+                                            Command="{Binding SubmitAuthPromptCommand}"
+                                            VerticalAlignment="Center" />
+                                    <Button Grid.Column="3"
+                                            Content="Cancel"
+                                            Command="{Binding CancelAuthPromptCommand}"
+                                            VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- GPU-Accelerated Interactive Terminal Viewport -->
+                        <controls:TerminalViewportControl x:Name="TerminalViewport"
+                                                          Grid.Row="1"
+                                                          Tab="{Binding}" />
+
+                        <!-- Compact Mobile Helper Keys Bar (Shown on Android SingleView) -->
+                        <Border x:Name="MobileKeysBar"
+                                Grid.Row="2"
+                                IsVisible="False"
+                                Background="{DynamicResource SurfaceContainerBrush}"
+                                BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                BorderThickness="0,1,0,0"
+                                Padding="8,6">
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="pill" Content="Esc" Tag="ESC" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="Tab" Tag="TAB" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="Ctrl+C" Tag="CTRL_C" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="Ctrl+D" Tag="CTRL_D" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="Ctrl+Z" Tag="CTRL_Z" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="↑" Tag="UP" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="↓" Tag="DOWN" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="←" Tag="LEFT" Click="OnMobileHelperKeyClicked" />
+                                    <Button Classes="pill" Content="→" Tag="RIGHT" Click="OnMobileHelperKeyClicked" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                    </Grid>
+                </Grid>
+
+                <!-- Mode C: Dual-Pane SFTP Browser (hosted dynamically so SshTabViewModel never cascades to SftpBrowserView) -->
+                <Border x:Name="SftpTabHost"
+                        IsVisible="{Binding SelectedTab.IsSftpViewVisible, FallbackValue=False}" />
+
+                <!-- Mode D: Port Forwards Tab -->
+                <Grid IsVisible="{Binding SelectedTab.IsPortForwardsViewVisible, FallbackValue=False}">
+                    <views:PortForwardsView x:Name="TabPortForwardsSubView" />
+                </Grid>
+
+                <!-- Mode E: Edit Profile Tab (hosted dynamically so MainViewModel never cascades to EditProfileView) -->
+                <Border x:Name="EditProfileTabHost"
+                        IsVisible="{Binding SelectedTab.IsEditProfileViewVisible, FallbackValue=False}" />
+            </Grid>
+        </Grid>
+
+        <!-- SingleView Modal Auth Fallback Overlay (Android headless port forwards) -->
+        <Grid x:Name="SingleViewAuthOverlay"
+              Grid.RowSpan="2"
+              IsVisible="False"
+              Background="#B0000000">
+            <Border Classes="fluent-card"
+                    BorderBrush="{DynamicResource PrimaryBrush}"
+                    MaxWidth="420"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Margin="20">
+                <StackPanel Spacing="10">
+                    <TextBlock x:Name="OverlayAuthTitle" Classes="title-lg" />
+                    <TextBlock x:Name="OverlayAuthEndpoint"
+                               Classes="mono-sm"
+                               Foreground="{DynamicResource PrimaryBrush}" />
+                    <TextBlock x:Name="OverlayAuthInstruction"
+                               IsVisible="False"
+                               TextWrapping="Wrap"
+                               Classes="body-sm" />
+                    <TextBlock x:Name="OverlayAuthPromptLabel"
+                               TextWrapping="Wrap"
+                               FontSize="13" />
+                    <TextBox x:Name="OverlayAuthInputBox"
+                             KeyDown="OnOverlayAuthKeyDown" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
+                        <Button Content="Cancel" Click="OnOverlayAuthCancelClicked" />
+                        <Button x:Name="OverlayAuthSubmitButton"
+                                Classes="accent"
+                                Content="Submit"
+                                Click="OnOverlayAuthSubmitClicked" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- SingleView Key Export Fallback Overlay (Android) -->
+        <Grid x:Name="SingleViewKeyExportOverlay"
+              Grid.RowSpan="2"
+              IsVisible="False"
+              Background="#B0000000">
+            <Border Classes="fluent-card"
+                    BorderBrush="{DynamicResource PrimaryBrush}"
+                    MaxWidth="420"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Margin="20">
+                <StackPanel Spacing="12">
+                    <TextBlock x:Name="OverlayExportKeyTitle" Classes="title-lg" />
+                    <RadioButton x:Name="OverlayPublicKeyRadio"
+                                 Content="Public Key (.pub — OpenSSH)"
+                                 IsChecked="True"
+                                 IsCheckedChanged="OnOverlayExportTypeChanged" />
+                    <RadioButton x:Name="OverlayPrivateKeyRadio"
+                                 Content="Private Key (.pem — PKCS#8 / OpenSSH)"
+                                 IsCheckedChanged="OnOverlayExportTypeChanged" />
+                    <StackPanel x:Name="OverlayExportPasswordPanel"
+                                Spacing="8"
+                                IsVisible="False">
+                        <TextBox x:Name="OverlayExportPasswordBox"
+                                 PasswordChar="●"
+                                 PlaceholderText="Optional export passphrase" />
+                        <TextBox x:Name="OverlayExportConfirmBox"
+                                 PasswordChar="●"
+                                 PlaceholderText="Confirm passphrase" />
+                    </StackPanel>
+                    <TextBlock x:Name="OverlayExportErrorText"
+                               IsVisible="False"
+                               FontSize="12"
+                               Foreground="{DynamicResource ErrorBrush}" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Cancel" Click="OnOverlayExportCancelClicked" />
+                        <Button Classes="accent" Content="Export..." Click="OnOverlayExportSubmitClicked" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- SingleView Confirmation Fallback Overlay (Android) -->
+        <Grid x:Name="SingleViewConfirmOverlay"
+              Grid.RowSpan="2"
+              IsVisible="False"
+              Background="#B0000000">
+            <Border Classes="fluent-card"
+                    BorderBrush="{DynamicResource PrimaryBrush}"
+                    MaxWidth="420"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Margin="20">
+                <StackPanel Spacing="12">
+                    <TextBlock x:Name="OverlayConfirmTitle" Classes="title-lg" />
+                    <TextBlock x:Name="OverlayConfirmMessage"
+                               TextWrapping="Wrap"
+                               FontSize="13" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
+                        <Button Content="Cancel" Click="OnOverlayConfirmCancelClicked" />
+                        <Button x:Name="OverlayConfirmAcceptButton"
+                                Content="Confirm"
+                                Click="OnOverlayConfirmAcceptClicked" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- SingleView Connection Export Fallback Overlay (Android) -->
+        <Grid x:Name="SingleViewConnectionExportOverlay"
+              Grid.RowSpan="2"
+              IsVisible="False"
+              Background="#B0000000">
+            <Border Classes="fluent-card"
+                    BorderBrush="{DynamicResource PrimaryBrush}"
+                    MaxWidth="440"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Margin="20">
+                <StackPanel Spacing="12">
+                    <TextBlock x:Name="OverlayConnExportTitle" Classes="title-lg" TextWrapping="Wrap" />
+                    <TextBlock Text="Choose which saved secrets to include in the exported .json file:"
+                               Classes="body-sm"
+                               TextWrapping="Wrap" />
+
+                    <StackPanel x:Name="OverlayConnExportOptionsPanel" Spacing="8">
+                        <Grid x:Name="OverlayConnExportSshKeyRow" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Include SSH key" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock x:Name="OverlayConnExportSshKeyLabel" Classes="mono-sm" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="OverlayConnExportSshKeyToggle" Grid.Column="1" IsChecked="False" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid x:Name="OverlayConnExportPasswordRow" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <TextBlock Grid.Column="0" Text="Include password" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <ToggleSwitch x:Name="OverlayConnExportPasswordToggle" Grid.Column="1" IsChecked="False" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid x:Name="OverlayConnExportTotpRow" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <TextBlock Grid.Column="0" Text="Include TOTP key" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <ToggleSwitch x:Name="OverlayConnExportTotpToggle" Grid.Column="1" IsChecked="False" OnContent="" OffContent="" />
+                        </Grid>
+                    </StackPanel>
+
+                    <TextBlock x:Name="OverlayConnExportNoSecretsText"
+                               IsVisible="False"
+                               Classes="body-sm"
+                               Text="This connection has no saved SSH key, password, or TOTP key. Connection settings and port forwards will be exported."
+                               TextWrapping="Wrap" />
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
+                        <Button Content="Cancel" Click="OnOverlayConnExportCancelClicked" />
+                        <Button Classes="accent" Content="Export..." Click="OnOverlayConnExportSubmitClicked" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

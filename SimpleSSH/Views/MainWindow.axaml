@@ -1,0 +1,14 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SimpleSSH.Core.ViewModels"
+        x:Class="SimpleSSH.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="{Binding WindowTitle}"
+        Icon="avares://SimpleSSH/Assets/appicon.ico"
+        Width="1280"
+        Height="820"
+        MinWidth="800"
+        MinHeight="520"
+        FontFamily="{StaticResource UiFontFamily}"
+        Background="{DynamicResource SurfaceLowestBrush}">
+</Window>

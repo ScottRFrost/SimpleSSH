@@ -1,0 +1,99 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:conv="using:SimpleSSH.Converters">
+
+    <!-- Converters -->
+    <conv:HexBrushConverter x:Key="HexBrushConverter" />
+
+    <!-- Stitch SimpleSSH Fluent Bundled Fonts -->
+    <FontFamily x:Key="HeadlineFontFamily">avares://SimpleSSH/Assets/Fonts#Alatsi, Segoe UI, sans-serif</FontFamily>
+    <FontFamily x:Key="UiFontFamily">avares://SimpleSSH/Assets/Fonts#Instrument Sans, Inter, Segoe UI, sans-serif</FontFamily>
+    <FontFamily x:Key="MonoFontFamily">avares://SimpleSSH/Assets/Fonts#Red Hat Mono, Cascadia Mono, Consolas, Menlo, monospace</FontFamily>
+
+    <!-- Stitch Fluent Dark Default Color Tokens (updated live via AvaloniaThemeService) -->
+    <Color x:Key="SurfaceColor">#131313</Color>
+    <Color x:Key="SurfaceLowestColor">#0E0E0E</Color>
+    <Color x:Key="SurfaceLowColor">#1B1C1C</Color>
+    <Color x:Key="SurfaceContainerColor">#202020</Color>
+    <Color x:Key="SurfaceHighColor">#2A2A2A</Color>
+    <Color x:Key="SurfaceHighestColor">#353535</Color>
+    <Color x:Key="OnSurfaceColor">#E5E2E1</Color>
+    <Color x:Key="OnSurfaceVariantColor">#C0C7D4</Color>
+    <Color x:Key="OutlineColor">#8A919E</Color>
+    <Color x:Key="OutlineVariantColor">#404752</Color>
+    <Color x:Key="PrimaryColor">#A3C9FF</Color>
+    <Color x:Key="OnPrimaryColor">#00315C</Color>
+    <Color x:Key="PrimaryContainerColor">#0078D4</Color>
+    <Color x:Key="OnPrimaryContainerColor">#FFFFFF</Color>
+    <Color x:Key="SuccessColor">#6CCB5F</Color>
+    <Color x:Key="SuccessContainerColor">#182C1B</Color>
+    <Color x:Key="WarningColor">#FCE100</Color>
+    <Color x:Key="ErrorColor">#FFB4AB</Color>
+    <Color x:Key="OnErrorColor">#690005</Color>
+    <Color x:Key="ErrorContainerColor">#93000A</Color>
+    <Color x:Key="OnErrorContainerColor">#FFDAD6</Color>
+
+    <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}" />
+    <SolidColorBrush x:Key="SurfaceLowestBrush" Color="{StaticResource SurfaceLowestColor}" />
+    <SolidColorBrush x:Key="SurfaceLowBrush" Color="{StaticResource SurfaceLowColor}" />
+    <SolidColorBrush x:Key="SurfaceContainerBrush" Color="{StaticResource SurfaceContainerColor}" />
+    <SolidColorBrush x:Key="SurfaceHighBrush" Color="{StaticResource SurfaceHighColor}" />
+    <SolidColorBrush x:Key="SurfaceHighestBrush" Color="{StaticResource SurfaceHighestColor}" />
+    <SolidColorBrush x:Key="OnSurfaceBrush" Color="{StaticResource OnSurfaceColor}" />
+    <SolidColorBrush x:Key="OnSurfaceVariantBrush" Color="{StaticResource OnSurfaceVariantColor}" />
+    <SolidColorBrush x:Key="OutlineBrush" Color="{StaticResource OutlineColor}" />
+    <SolidColorBrush x:Key="OutlineVariantBrush" Color="{StaticResource OutlineVariantColor}" />
+    <SolidColorBrush x:Key="PrimaryBrush" Color="{StaticResource PrimaryColor}" />
+    <SolidColorBrush x:Key="OnPrimaryBrush" Color="{StaticResource OnPrimaryColor}" />
+    <SolidColorBrush x:Key="PrimaryContainerBrush" Color="{StaticResource PrimaryContainerColor}" />
+    <SolidColorBrush x:Key="OnPrimaryContainerBrush" Color="{StaticResource OnPrimaryContainerColor}" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
+    <SolidColorBrush x:Key="SuccessContainerBrush" Color="{StaticResource SuccessContainerColor}" />
+    <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
+    <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}" />
+    <SolidColorBrush x:Key="OnErrorBrush" Color="{StaticResource OnErrorColor}" />
+    <SolidColorBrush x:Key="ErrorContainerBrush" Color="{StaticResource ErrorContainerColor}" />
+    <SolidColorBrush x:Key="OnErrorContainerBrush" Color="{StaticResource OnErrorContainerColor}" />
+
+    <!-- Legacy Terminal* Aliases (also updated live via AvaloniaThemeService) -->
+    <Color x:Key="TerminalHeaderBgColor">#0E0E0E</Color>
+    <Color x:Key="TerminalToolbarBgColor">#202020</Color>
+    <Color x:Key="TerminalTabActiveBgColor">#202020</Color>
+    <Color x:Key="TerminalTabInactiveBgColor">#0E0E0E</Color>
+    <Color x:Key="TerminalCanvasBgColor">#0E0E0E</Color>
+    <Color x:Key="TerminalSurfaceBgColor">#131313</Color>
+    <Color x:Key="TerminalCardBgColor">#202020</Color>
+    <Color x:Key="TerminalInputBgColor">#1B1C1C</Color>
+    <Color x:Key="TerminalBorderColor">#404752</Color>
+    <Color x:Key="TerminalAccentColor">#A3C9FF</Color>
+    <Color x:Key="TerminalAccentHoverColor">#0078D4</Color>
+    <Color x:Key="TerminalTextPrimaryColor">#E5E2E1</Color>
+    <Color x:Key="TerminalTextBrightColor">#E5E2E1</Color>
+    <Color x:Key="TerminalTextMutedColor">#C0C7D4</Color>
+    <Color x:Key="TerminalSuccessColor">#6CCB5F</Color>
+    <Color x:Key="TerminalSuccessBgColor">#182C1B</Color>
+    <Color x:Key="TerminalWarningColor">#FCE100</Color>
+    <Color x:Key="TerminalErrorColor">#FFB4AB</Color>
+    <Color x:Key="TerminalErrorBgColor">#93000A</Color>
+
+    <SolidColorBrush x:Key="TerminalHeaderBg" Color="{StaticResource TerminalHeaderBgColor}" />
+    <SolidColorBrush x:Key="TerminalToolbarBg" Color="{StaticResource TerminalToolbarBgColor}" />
+    <SolidColorBrush x:Key="TerminalTabActiveBg" Color="{StaticResource TerminalTabActiveBgColor}" />
+    <SolidColorBrush x:Key="TerminalTabInactiveBg" Color="{StaticResource TerminalTabInactiveBgColor}" />
+    <SolidColorBrush x:Key="TerminalCanvasBg" Color="{StaticResource TerminalCanvasBgColor}" />
+    <SolidColorBrush x:Key="TerminalSurfaceBg" Color="{StaticResource TerminalSurfaceBgColor}" />
+    <SolidColorBrush x:Key="TerminalCardBg" Color="{StaticResource TerminalCardBgColor}" />
+    <SolidColorBrush x:Key="TerminalInputBg" Color="{StaticResource TerminalInputBgColor}" />
+    <SolidColorBrush x:Key="TerminalBorder" Color="{StaticResource TerminalBorderColor}" />
+    <SolidColorBrush x:Key="TerminalAccent" Color="{StaticResource TerminalAccentColor}" />
+    <SolidColorBrush x:Key="TerminalAccentHover" Color="{StaticResource TerminalAccentHoverColor}" />
+    <SolidColorBrush x:Key="TerminalTextPrimary" Color="{StaticResource TerminalTextPrimaryColor}" />
+    <SolidColorBrush x:Key="TerminalTextBright" Color="{StaticResource TerminalTextBrightColor}" />
+    <SolidColorBrush x:Key="TerminalTextMuted" Color="{StaticResource TerminalTextMutedColor}" />
+    <SolidColorBrush x:Key="TerminalSuccess" Color="{StaticResource TerminalSuccessColor}" />
+    <SolidColorBrush x:Key="TerminalSuccessBg" Color="{StaticResource TerminalSuccessBgColor}" />
+    <SolidColorBrush x:Key="TerminalWarning" Color="{StaticResource TerminalWarningColor}" />
+    <SolidColorBrush x:Key="TerminalError" Color="{StaticResource TerminalErrorColor}" />
+    <SolidColorBrush x:Key="TerminalErrorBg" Color="{StaticResource TerminalErrorBgColor}" />
+
+</ResourceDictionary>

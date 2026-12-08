@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug SimpleSSH",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/SimpleSSH.Desktop/bin/Debug/net11.0/SimpleSSH.Desktop",
+      "windows": {
+        "program": "${workspaceFolder}/SimpleSSH.Desktop/bin/Debug/net11.0/SimpleSSH.Desktop.exe",
+        "envFile": "${workspaceFolder}/SimpleSSH.Desktop/obj/dotnet.env"
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}/SimpleSSH.Desktop",
+      "console": "internalConsole",
+      "stopAtEntry": false
+    },
+    {
+      "name": "C# Dev Kit: Debug SimpleSSH",
+      "type": "dotnet",
+      "request": "launch",
+      "projectPath": "${workspaceFolder}/SimpleSSH.Desktop/SimpleSSH.Desktop.csproj"
+    }
+  ]
+}
