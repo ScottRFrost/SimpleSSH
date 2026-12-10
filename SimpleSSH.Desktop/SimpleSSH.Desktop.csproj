@@ -27,4 +27,24 @@
     <ProjectReference Include="..\SimpleSSH\SimpleSSH.csproj" />
   </ItemGroup>
 
+  <Target Name="CreateMacAppBundle" AfterTargets="Publish" Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <PropertyGroup>
+      <AppBundleDir>$(PublishDir)SimpleSSH.app</AppBundleDir>
+      <AppContentsDir>$(AppBundleDir)/Contents</AppContentsDir>
+      <AppMacOSDir>$(AppContentsDir)/MacOS</AppMacOSDir>
+    </PropertyGroup>
+
+    <RemoveDir Directories="$(AppBundleDir)" />
+    <MakeDir Directories="$(AppMacOSDir)" />
+
+    <ItemGroup>
+      <PublishedFiles Include="$(PublishDir)**/*" Exclude="$(AppBundleDir)/**/*" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(PublishedFiles)" DestinationFiles="@(PublishedFiles->'$(AppMacOSDir)/%(RecursiveDir)%(Filename)%(Extension)')" />
+
+    <WriteLinesToFile File="$(AppContentsDir)/Info.plist" Overwrite="true" Lines="&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;;&lt;!DOCTYPE plist PUBLIC &quot;-//Apple//DTD PLIST 1.0//EN&quot; &quot;http://www.apple.com/DTDs/PropertyList-1.0.dtd&quot;&gt;;&lt;plist version=&quot;1.0&quot;&gt;;&lt;dict&gt;;&lt;key&gt;CFBundleExecutable&lt;/key&gt;;&lt;string&gt;SimpleSSH.Desktop&lt;/string&gt;;&lt;key&gt;CFBundleIdentifier&lt;/key&gt;;&lt;string&gt;com.simplessh.desktop&lt;/string&gt;;&lt;key&gt;CFBundleName&lt;/key&gt;;&lt;string&gt;SimpleSSH&lt;/string&gt;;&lt;key&gt;CFBundlePackageType&lt;/key&gt;;&lt;string&gt;APPL&lt;/string&gt;;&lt;key&gt;NSHighResolutionCapable&lt;/key&gt;;&lt;true/&gt;;&lt;/dict&gt;;&lt;/plist&gt;" />
+    <Exec Command="chmod +x &quot;$(AppMacOSDir)/SimpleSSH.Desktop&quot;" />
+  </Target>
+    
 </Project>
