@@ -19,11 +19,11 @@
 
             <StackPanel Spacing="6">
                 <RadioButton x:Name="PublicKeyRadio"
-                             Content="Public Key (.pub — OpenSSH authorized_keys format)"
+                             Content="Public Key (.pub - OpenSSH authorized_keys format)"
                              IsChecked="True"
                              IsCheckedChanged="OnExportTypeChanged" />
                 <RadioButton x:Name="PrivateKeyRadio"
-                             Content="Private Key (.pem — PKCS#8 / OpenSSH format)"
+                             Content="Private Key (.pem - PKCS#8 / OpenSSH format)"
                              IsCheckedChanged="OnExportTypeChanged" />
             </StackPanel>
 

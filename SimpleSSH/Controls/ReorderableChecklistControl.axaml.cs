@@ -8,6 +8,9 @@ using SimpleSSH.Core.Models;
 
 namespace SimpleSSH.Controls;
 
+/// <summary>
+/// Selectable, drag-and-drop and button-reorderable SSH algorithm priority list.
+/// </summary>
 public partial class ReorderableChecklistControl : UserControl
 {
     private static readonly DataFormat<string> AlgorithmItemFormat =

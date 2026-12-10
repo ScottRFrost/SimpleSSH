@@ -4,6 +4,9 @@ using SimpleSSH.Core.Abstractions;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Modal desktop dialog for exporting a public key or an optionally encrypted private SSH key.
+/// </summary>
 public partial class KeyExportDialog : Window
 {
     public KeyExportDialog()

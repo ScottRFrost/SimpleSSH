@@ -411,11 +411,11 @@ public sealed class SshConnectionManager : IDisposable
             {
                 DisposeClient(conn);
                 PoolStateChanged?.Invoke(this, EventArgs.Empty);
-                return "[SSH connection closed — no remaining terminals or port forwards]";
+                return "[SSH connection closed - no remaining terminals or port forwards]";
             }
 
             PoolStateChanged?.Invoke(this, EventArgs.Empty);
-            return $"[Terminal closed — keeping shared SSH connection alive ({remainingTerminals} terminal(s), {remainingForwards} port forward(s) active)]";
+            return $"[Terminal closed - keeping shared SSH connection alive ({remainingTerminals} terminal(s), {remainingForwards} port forward(s) active)]";
         });
     }
 
@@ -982,7 +982,7 @@ public sealed class SshConnectionManager : IDisposable
                         }
 
                         logCallback?.Invoke(autoTotpUsed
-                            ? "Server requested another 2FA code — waiting for inline entry..."
+                            ? "Server requested another 2FA code - waiting for inline entry..."
                             : "Waiting for 2FA TOTP verification code...");
 
                         var code = promptHandler(
@@ -1201,8 +1201,8 @@ public sealed class SshConnectionManager : IDisposable
         IReadOnlyList<string> secureDefaults,
         string legacyPreferred)
     {
-        var defaults = target.ToList();
-        var defaultLookup = defaults.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        var defaults = new List<KeyValuePair<string, T>>(target);
+        var defaultLookup = new Dictionary<string, T>(target, StringComparer.Ordinal);
 
         if (enabledInOrder is { Count: > 0 })
         {

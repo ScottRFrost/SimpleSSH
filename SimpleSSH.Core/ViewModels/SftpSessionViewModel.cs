@@ -971,10 +971,13 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static readonly string[] ByteSizeUnits = ["KB", "MB", "GB", "TB"];
+
     private void OnTransferProgress(TransferProgressInfo info)
     {
         var elapsedSeconds = Math.Max(0.1, _transferStopwatch?.Elapsed.TotalSeconds ?? 0.1);
-        _uiDispatcher.Post(() =>
+
+        void Apply()
         {
             IsUploadTransfer = info.IsUpload;
             TransferProgressPercent = info.Percent;
@@ -1004,7 +1007,13 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
                 ? $"{FormatByteCount(info.BytesTransferred)} / {FormatByteCount(info.TotalBytes)} ({info.Percent:0}%)"
                 : $"{info.Percent:0}%";
 
-            TransferMetricsText = string.Join(" • ", new[] { sizeText, speedText, etaText }.Where(s => !string.IsNullOrEmpty(s)));
+            TransferMetricsText = (speedText.Length > 0, etaText.Length > 0) switch
+            {
+                (true, true) => $"{sizeText} • {speedText} • {etaText}",
+                (true, false) => $"{sizeText} • {speedText}",
+                (false, true) => $"{sizeText} • {etaText}",
+                _ => sizeText
+            };
             TransferCompactStatus = info.TotalFiles > 1
                 ? $"Transferring: {currentIndex} / {totalFiles} files • {info.Percent:0}%"
                 : $"Transferring: {info.CurrentFileName} • {info.Percent:0}%";
@@ -1040,21 +1049,29 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
                     SegmentProgressItems.Clear();
                 }
             }
-        });
+        }
+
+        if (_uiDispatcher.CheckAccess())
+        {
+            Apply();
+        }
+        else
+        {
+            _uiDispatcher.Post(Apply);
+        }
     }
 
     private static string FormatByteCount(long bytes)
     {
         if (bytes < 1024) return $"{bytes} B";
         double value = bytes;
-        string[] units = ["KB", "MB", "GB", "TB"];
         var idx = -1;
-        while (value >= 1024 && idx < units.Length - 1)
+        while (value >= 1024 && idx < ByteSizeUnits.Length - 1)
         {
             value /= 1024;
             idx++;
         }
-        return $"{value:0.#} {units[idx]}";
+        return $"{value:0.#} {ByteSizeUnits[idx]}";
     }
 
     private static string FormatEta(double seconds)

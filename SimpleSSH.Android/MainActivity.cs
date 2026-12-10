@@ -4,6 +4,9 @@ using Avalonia.Android;
 
 namespace SimpleSSH.Android;
 
+/// <summary>
+/// Main Android activity hosting the Avalonia SingleView shell.
+/// </summary>
 [Activity(
     Label = "SimpleSSH",
     Theme = "@style/MyTheme.NoActionBar",

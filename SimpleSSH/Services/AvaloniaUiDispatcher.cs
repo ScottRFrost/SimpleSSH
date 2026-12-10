@@ -3,6 +3,9 @@ using SimpleSSH.Core.Abstractions;
 
 namespace SimpleSSH.Services;
 
+/// <summary>
+/// Marshals actions and async delegates onto the Avalonia UI thread.
+/// </summary>
 public sealed class AvaloniaUiDispatcher : IUiDispatcher
 {
     public bool CheckAccess() => Dispatcher.UIThread.CheckAccess();

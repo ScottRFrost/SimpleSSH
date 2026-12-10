@@ -12,6 +12,9 @@ using SimpleSSH.Core.ViewModels;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Root workspace shell managing the tab strip, sidebar navigation, terminal viewport, and mobile modal overlays.
+/// </summary>
 public partial class MainView : UserControl
 {
     private readonly AppCompositionRoot _root;
@@ -22,6 +25,10 @@ public partial class MainView : UserControl
     private TaskCompletionSource<ConnectionExportChoice?>? _overlayConnExportTcs;
     private TaskCompletionSource<bool>? _overlayConfirmTcs;
     private bool _wasNarrowLayout;
+    private SshTabViewModel? _draggedTab;
+    private Point _tabDragStartPoint;
+    private bool _isDraggingTab;
+    private const double TabDragThreshold = 6.0;
 
     public MainView()
         : this(new AppCompositionRoot(), isMobileSingleView: false)
@@ -62,7 +69,20 @@ public partial class MainView : UserControl
 
         SidebarProfilesScrollViewer.PropertyChanged += OnSidebarScrollViewerPropertyChanged;
         root.MainViewModel.PropertyChanged += OnMainViewModelPropertyChanged;
+        root.MainViewModel.ActiveTabFocusRequested += OnActiveTabFocusRequested;
         AttachToTab(root.MainViewModel.SelectedTab);
+    }
+
+    /// <summary>
+    /// Detaches event handlers and disposes the terminal Skia renderer on desktop shutdown.
+    /// </summary>
+    public void Shutdown()
+    {
+        SidebarProfilesScrollViewer.PropertyChanged -= OnSidebarScrollViewerPropertyChanged;
+        _root.MainViewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
+        _root.MainViewModel.ActiveTabFocusRequested -= OnActiveTabFocusRequested;
+        AttachToTab(null);
+        TerminalViewport.DisposeRenderer();
     }
 
     private void OnSidebarScrollViewerPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -157,21 +177,18 @@ public partial class MainView : UserControl
         if (e.PropertyName == nameof(MainViewModel.SelectedTab))
         {
             AttachToTab(_root.MainViewModel.SelectedTab);
-            if (_root.MainViewModel.SelectedTab is { ShowTerminalView: true, IsAuthPromptVisible: true })
-            {
-                FocusAuthPromptEntry();
-            }
-            else if (_root.MainViewModel.SelectedTab is { ShowTerminalView: true, IsConnected: true })
-            {
-                FocusTerminalViewport();
-            }
+            FocusActiveWorkspace();
         }
         else if (e.PropertyName == nameof(MainViewModel.CurrentRoute) &&
-                 _root.MainViewModel.IsMainRoute &&
-                 _root.MainViewModel.SelectedTab is { ShowTerminalView: true, IsConnected: true })
+                 _root.MainViewModel.IsMainRoute)
         {
-            FocusTerminalViewport();
+            FocusActiveWorkspace();
         }
+    }
+
+    private void OnActiveTabFocusRequested(object? sender, EventArgs e)
+    {
+        FocusActiveWorkspace();
     }
 
     private void AttachToTab(SshTabViewModel? tab)
@@ -281,9 +298,77 @@ public partial class MainView : UserControl
             if (_root.MainViewModel.IsMainRoute &&
                 _root.MainViewModel.SelectedTab is { ShowTerminalView: true })
             {
-                TerminalViewport.Focus();
+                if (!TerminalViewport.Focus())
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_root.MainViewModel.IsMainRoute &&
+                            _root.MainViewModel.SelectedTab is { ShowTerminalView: true })
+                        {
+                            TerminalViewport.Focus();
+                        }
+                    }, DispatcherPriority.Background);
+                }
             }
-        });
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void FocusActiveWorkspace()
+    {
+        var selectedTab = _root.MainViewModel.SelectedTab;
+        if (selectedTab is null)
+        {
+            return;
+        }
+
+        // Ensure the selected tab is scrolled into view inside the top tab strip.
+        var tabIndex = _root.MainViewModel.Tabs.IndexOf(selectedTab);
+        if (tabIndex >= 0)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (TabStripItemsControl.ContainerFromIndex(tabIndex) is Control tabContainer)
+                {
+                    tabContainer.BringIntoView();
+                }
+            }, DispatcherPriority.Loaded);
+        }
+
+        if (!_root.MainViewModel.IsMainRoute)
+        {
+            return;
+        }
+
+        if (selectedTab is { ShowTerminalView: true, IsAuthPromptVisible: true })
+        {
+            FocusAuthPromptEntry();
+        }
+        else if (selectedTab is { ShowTerminalView: true })
+        {
+            FocusTerminalViewport();
+        }
+        else if (selectedTab.IsConnectionFormVisible)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_root.MainViewModel.IsMainRoute ||
+                    !ReferenceEquals(_root.MainViewModel.SelectedTab, selectedTab) ||
+                    !selectedTab.IsConnectionFormVisible)
+                {
+                    return;
+                }
+
+                // Shift keyboard focus out of Settings/PortForwards/KeyManager onto the active tab's form.
+                if (selectedTab.SourceProfileId is not null)
+                {
+                    WorkbenchConnectButton.Focus();
+                }
+                else
+                {
+                    WorkbenchHostTextBox.Focus();
+                }
+            }, DispatcherPriority.Loaded);
+        }
     }
 
     private bool ShouldRouteKeyboardToTerminal([NotNullWhen(true)] out SshTabViewModel? tab)
@@ -350,6 +435,129 @@ public partial class MainView : UserControl
         {
             _root.MainViewModel.NavigateToMain();
             _root.MainViewModel.SelectTabCommand.Execute(tab);
+
+            if (_root.MainViewModel.Tabs.Count > 1)
+            {
+                _draggedTab = tab;
+                _tabDragStartPoint = e.GetPosition(TabStripItemsControl);
+                _isDraggingTab = false;
+                // Capture on the ItemsControl container (not the item border) so Tabs.Move preserves capture.
+                e.Pointer.Capture(TabStripItemsControl);
+            }
+        }
+    }
+
+    private void OnTabStripPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_draggedTab is null)
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(TabStripItemsControl);
+        if (!point.Properties.IsLeftButtonPressed)
+        {
+            EndTabDrag(e.Pointer);
+            return;
+        }
+
+        if (!_isDraggingTab)
+        {
+            if (Math.Abs(point.Position.X - _tabDragStartPoint.X) < TabDragThreshold)
+            {
+                return;
+            }
+
+            _isDraggingTab = true;
+            _draggedTab.IsDragging = true;
+        }
+
+        var tabs = _root.MainViewModel.Tabs;
+        var currentIndex = tabs.IndexOf(_draggedTab);
+        if (currentIndex < 0)
+        {
+            EndTabDrag(e.Pointer);
+            return;
+        }
+
+        var pointerX = point.Position.X;
+        var targetIndex = currentIndex;
+
+        for (var i = 0; i < tabs.Count; i++)
+        {
+            if (i == currentIndex || TabStripItemsControl.ContainerFromIndex(i) is not Control container)
+            {
+                continue;
+            }
+
+            var bounds = container.Bounds;
+            var midX = bounds.X + bounds.Width * 0.5;
+            if (i < currentIndex && pointerX < midX)
+            {
+                targetIndex = i;
+                break;
+            }
+            if (i > currentIndex && pointerX > midX)
+            {
+                targetIndex = i;
+            }
+        }
+
+        if (targetIndex != currentIndex)
+        {
+            _root.MainViewModel.MoveTab(currentIndex, targetIndex);
+        }
+
+        // Gently pan the tab strip when dragging close to either edge of the scrollable viewport.
+        var scrollPos = e.GetPosition(TabStripScrollViewer);
+        var viewportW = TabStripScrollViewer.Viewport.Width;
+        const double edgeZone = 32.0;
+        if (scrollPos.X < edgeZone && TabStripScrollViewer.Offset.X > 0)
+        {
+            TabStripScrollViewer.Offset = new Vector(
+                Math.Max(0, TabStripScrollViewer.Offset.X - 14),
+                TabStripScrollViewer.Offset.Y);
+        }
+        else if (scrollPos.X > viewportW - edgeZone)
+        {
+            var maxOffset = Math.Max(0, TabStripScrollViewer.Extent.Width - viewportW);
+            if (TabStripScrollViewer.Offset.X < maxOffset)
+            {
+                TabStripScrollViewer.Offset = new Vector(
+                    Math.Min(maxOffset, TabStripScrollViewer.Offset.X + 14),
+                    TabStripScrollViewer.Offset.Y);
+            }
+        }
+    }
+
+    private void OnTabStripPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_draggedTab is not null)
+        {
+            EndTabDrag(e.Pointer);
+        }
+    }
+
+    private void OnTabStripPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_draggedTab is not null)
+        {
+            EndTabDrag(e.Pointer);
+        }
+    }
+
+    private void EndTabDrag(IPointer pointer)
+    {
+        if (_draggedTab is not null)
+        {
+            _draggedTab.IsDragging = false;
+            _draggedTab = null;
+        }
+
+        _isDraggingTab = false;
+        if (ReferenceEquals(pointer.Captured, TabStripItemsControl))
+        {
+            pointer.Capture(null);
         }
     }
 
@@ -372,6 +580,7 @@ public partial class MainView : UserControl
             e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             _root.MainViewModel.OpenProfileInActiveTabCommand.Execute(profile);
+            e.Handled = true;
         }
     }
 
@@ -385,6 +594,7 @@ public partial class MainView : UserControl
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             _root.MainViewModel.OpenLocalTerminalCommand.Execute(null);
+            e.Handled = true;
         }
     }
 

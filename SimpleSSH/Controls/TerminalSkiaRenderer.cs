@@ -1,4 +1,3 @@
-using System.Text;
 using Avalonia.Platform;
 using SimpleSSH.Core.Terminal;
 using SkiaSharp;
@@ -38,8 +37,8 @@ public sealed class TerminalSkiaRenderer : IDisposable
     private readonly SKPaint _strokePaint;
     private readonly SKPaint _textPaint;
     private readonly SKPath _cornerPath = new();
-    private readonly StringBuilder _runBuilder = new(256);
-    private readonly Dictionary<int, SKFont?> _fallbackFontCache = new(128);
+    private char[] _runChars = new char[256];
+    private readonly Dictionary<long, (SKFont? Font, SKTypeface? Typeface)> _fallbackFontCache = new(128);
 
     private bool _metricsValid;
     private float _baselineOffset;
@@ -131,10 +130,16 @@ public sealed class TerminalSkiaRenderer : IDisposable
         (int Row, int Col)? selectionStart,
         (int Row, int Col)? selectionEnd)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         EnsureMetrics();
 
+        var defaultBgRgb = TerminalColorPalette.DefaultBackgroundRgb;
         _fillPaint.IsAntialias = false;
-        _fillPaint.Color = OpaqueColor(TerminalColorPalette.DefaultBackgroundRgb);
+        _fillPaint.Color = OpaqueColor(defaultBgRgb);
         canvas.DrawRect(0, 0, width, height, _fillPaint);
 
         if (snapshot is null || snapshot.Rows <= 0 || snapshot.Columns <= 0)
@@ -169,6 +174,12 @@ public sealed class TerminalSkiaRenderer : IDisposable
         var cols = snapshot.Columns;
         var rows = snapshot.Rows;
         var cells = snapshot.Cells;
+        var selectionColor = hasSelection ? new SKColor(TerminalColorPalette.SelectionArgb) : default;
+
+        if (_runChars.Length < cols)
+        {
+            _runChars = new char[cols];
+        }
 
         // Pass 1: Merged non-default cell background runs + drag selection overlay
         for (var r = 0; r < rows; r++)
@@ -191,7 +202,7 @@ public sealed class TerminalSkiaRenderer : IDisposable
                     c++;
                 }
 
-                if (bgRgb != TerminalColorPalette.DefaultBackgroundRgb)
+                if (bgRgb != defaultBgRgb)
                 {
                     _fillPaint.Color = OpaqueColor(bgRgb);
                     var runW = (c - startCol) * cw;
@@ -205,7 +216,7 @@ public sealed class TerminalSkiaRenderer : IDisposable
                 var sc1 = r == selEndRow ? selEndCol : cols - 1;
                 if (sc1 >= sc0)
                 {
-                    _fillPaint.Color = new SKColor(TerminalColorPalette.SelectionArgb);
+                    _fillPaint.Color = selectionColor;
                     canvas.DrawRect(PaddingX + sc0 * cw, y, (sc1 - sc0 + 1) * cw, ch, _fillPaint);
                 }
             }
@@ -239,8 +250,8 @@ public sealed class TerminalSkiaRenderer : IDisposable
                 {
                     var startCol = c;
                     var fontStyleMask = attr.Style & (CellStyleFlags.Bold | CellStyleFlags.Italic);
-                    _runBuilder.Clear();
-                    _runBuilder.Append((char)cp);
+                    var runLen = 0;
+                    _runChars[runLen++] = (char)cp;
                     c++;
 
                     while (c < cols)
@@ -268,14 +279,13 @@ public sealed class TerminalSkiaRenderer : IDisposable
                             break;
                         }
 
-                        _runBuilder.Append((char)nextCp);
+                        _runChars[runLen++] = (char)nextCp;
                         c++;
                     }
 
-                    var runLen = _runBuilder.Length;
                     if (!hasUnderline && !hasStrike)
                     {
-                        while (runLen > 0 && _runBuilder[runLen - 1] == ' ')
+                        while (runLen > 0 && _runChars[runLen - 1] == ' ')
                         {
                             runLen--;
                         }
@@ -283,7 +293,7 @@ public sealed class TerminalSkiaRenderer : IDisposable
 
                     if (runLen > 0)
                     {
-                        var runText = _runBuilder.ToString(0, runLen);
+                        var runText = new string(_runChars, 0, runLen);
                         var runX = PaddingX + startCol * cw;
                         var fgColor = OpaqueColor(fgRgb);
                         _textPaint.Color = fgColor;
@@ -390,16 +400,18 @@ public sealed class TerminalSkiaRenderer : IDisposable
             return primary;
         }
 
-        if (_fallbackFontCache.TryGetValue(cp, out var cached))
+        var styleMask = style & (CellStyleFlags.Bold | CellStyleFlags.Italic);
+        var cacheKey = ((long)styleMask << 32) | (uint)cp;
+        if (_fallbackFontCache.TryGetValue(cacheKey, out var cached))
         {
-            return cached ?? primary;
+            return cached.Font ?? primary;
         }
 
-        var fontStyle = style switch
+        var fontStyle = styleMask switch
         {
-            var s when (s & (CellStyleFlags.Bold | CellStyleFlags.Italic)) == (CellStyleFlags.Bold | CellStyleFlags.Italic) => SKFontStyle.BoldItalic,
-            var s when (s & CellStyleFlags.Bold) != 0 => SKFontStyle.Bold,
-            var s when (s & CellStyleFlags.Italic) != 0 => SKFontStyle.Italic,
+            CellStyleFlags.Bold | CellStyleFlags.Italic => SKFontStyle.BoldItalic,
+            CellStyleFlags.Bold => SKFontStyle.Bold,
+            CellStyleFlags.Italic => SKFontStyle.Italic,
             _ => SKFontStyle.Normal
         };
 
@@ -416,14 +428,15 @@ public sealed class TerminalSkiaRenderer : IDisposable
 
         if (_fallbackFontCache.Count >= 512)
         {
-            foreach (var f in _fallbackFontCache.Values)
+            foreach (var entry in _fallbackFontCache.Values)
             {
-                f?.Dispose();
+                entry.Font?.Dispose();
+                entry.Typeface?.Dispose();
             }
             _fallbackFontCache.Clear();
         }
 
-        _fallbackFontCache[cp] = fallbackFont;
+        _fallbackFontCache[cacheKey] = (fallbackFont, matched);
         return fallbackFont ?? primary;
     }
 
@@ -900,9 +913,10 @@ public sealed class TerminalSkiaRenderer : IDisposable
         _strokePaint.Dispose();
         _textPaint.Dispose();
         _cornerPath.Dispose();
-        foreach (var f in _fallbackFontCache.Values)
+        foreach (var entry in _fallbackFontCache.Values)
         {
-            f?.Dispose();
+            entry.Font?.Dispose();
+            entry.Typeface?.Dispose();
         }
         _fallbackFontCache.Clear();
         foreach (var tf in _ownedTypefaces)

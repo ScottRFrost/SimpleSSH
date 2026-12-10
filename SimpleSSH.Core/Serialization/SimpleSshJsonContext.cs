@@ -3,6 +3,9 @@ using SimpleSSH.Core.Models;
 
 namespace SimpleSSH.Core.Serialization;
 
+/// <summary>
+/// Source-generated <see cref="System.Text.Json.Serialization.JsonSerializerContext"/> for NativeAOT-compatible JSON serialization.
+/// </summary>
 [JsonSourceGenerationOptions(
     WriteIndented = true,
     PropertyNameCaseInsensitive = true)]

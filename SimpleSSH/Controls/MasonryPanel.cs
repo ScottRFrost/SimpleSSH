@@ -74,7 +74,8 @@ public sealed class MasonryPanel : Panel
         var (columns, colWidth) = ComputeColumns(availableSize.Width);
         var colSpacing = Math.Max(0.0, ColumnSpacing);
         var rowSpacing = Math.Max(0.0, RowSpacing);
-        var colHeights = new double[columns];
+        Span<double> colHeights = columns <= 32 ? stackalloc double[columns] : new double[columns];
+        colHeights.Clear();
 
         foreach (var child in Children)
         {
@@ -116,7 +117,8 @@ public sealed class MasonryPanel : Panel
         var (columns, colWidth) = ComputeColumns(finalSize.Width);
         var colSpacing = Math.Max(0.0, ColumnSpacing);
         var rowSpacing = Math.Max(0.0, RowSpacing);
-        var colHeights = new double[columns];
+        Span<double> colHeights = columns <= 32 ? stackalloc double[columns] : new double[columns];
+        colHeights.Clear();
 
         foreach (var child in Children)
         {
@@ -147,7 +149,7 @@ public sealed class MasonryPanel : Panel
         return new Size(finalSize.Width, Math.Max(finalSize.Height, maxHeight));
     }
 
-    private static int FindShortestColumn(double[] heights)
+    private static int FindShortestColumn(ReadOnlySpan<double> heights)
     {
         var bestIdx = 0;
         var bestHeight = heights[0];

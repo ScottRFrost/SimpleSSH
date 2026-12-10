@@ -17,13 +17,18 @@
                 BorderBrush="{DynamicResource OutlineVariantBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="8,5,12,0">
-            <ScrollViewer HorizontalScrollBarVisibility="Auto"
+            <ScrollViewer x:Name="TabStripScrollViewer"
+                          HorizontalScrollBarVisibility="Auto"
                           VerticalScrollBarVisibility="Disabled">
                 <StackPanel Orientation="Horizontal"
                             Spacing="4"
                             VerticalAlignment="Bottom">
 
-                        <ItemsControl ItemsSource="{Binding Tabs}">
+                        <ItemsControl x:Name="TabStripItemsControl"
+                                      ItemsSource="{Binding Tabs}"
+                                      PointerMoved="OnTabStripPointerMoved"
+                                      PointerReleased="OnTabStripPointerReleased"
+                                      PointerCaptureLost="OnTabStripPointerCaptureLost">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <StackPanel Orientation="Horizontal" Spacing="4" />
@@ -33,6 +38,7 @@
                                 <DataTemplate x:DataType="vm:SshTabViewModel">
                                     <Border Classes="tab-item"
                                             Classes.selected="{Binding IsSelected}"
+                                            Classes.dragging="{Binding IsDragging}"
                                             MinWidth="156"
                                             MaxWidth="230"
                                             Height="36"
@@ -239,7 +245,8 @@
                                                             <TextBlock Classes="mono-sm"
                                                                        Text="{Binding DisplayEndpoint}"
                                                                        Foreground="{DynamicResource PrimaryBrush}"
-                                                                       TextTrimming="CharacterEllipsis" />
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       controls:EllipsisToolTip.ShowWhenTruncated="True" />
                                                         </StackPanel>
 
                                                         <StackPanel Grid.Column="1"
@@ -427,7 +434,8 @@
                                         <Button Content="Save Profile"
                                                 Command="{Binding #RootMainView.((vm:MainViewModel)DataContext).SaveActiveTabProfileCommand}" />
 
-                                        <Button Classes="accent"
+                                        <Button x:Name="WorkbenchConnectButton"
+                                                Classes="accent"
                                                 Command="{Binding ConnectCommand}"
                                                 IsEnabled="{Binding CanConnect}">
                                             <StackPanel Orientation="Horizontal" Spacing="6">
@@ -474,7 +482,8 @@
                                     <Grid ColumnDefinitions="*,120" ColumnSpacing="14">
                                         <StackPanel Grid.Column="0" Spacing="6">
                                             <TextBlock Text="Host / IP Address" FontSize="12" FontWeight="Medium" />
-                                            <TextBox Text="{Binding Host}"
+                                            <TextBox x:Name="WorkbenchHostTextBox"
+                                                     Text="{Binding Host}"
                                                      FontFamily="{StaticResource MonoFontFamily}"
                                                      PlaceholderText="192.168.1.10 or server.example.com" />
                                         </StackPanel>
@@ -671,7 +680,8 @@
                                             <TextBlock Classes="mono-sm"
                                                        Text="{Binding EndpointLabel}"
                                                        Foreground="{DynamicResource PrimaryBrush}"
-                                                       TextTrimming="CharacterEllipsis" />
+                                                       TextTrimming="CharacterEllipsis"
+                                                       controls:EllipsisToolTip.ShowWhenTruncated="True" />
 
                                             <Border BorderBrush="{DynamicResource OutlineVariantBrush}"
                                                     BorderThickness="0,1,0,0"
@@ -1061,11 +1071,11 @@
                 <StackPanel Spacing="12">
                     <TextBlock x:Name="OverlayExportKeyTitle" Classes="title-lg" />
                     <RadioButton x:Name="OverlayPublicKeyRadio"
-                                 Content="Public Key (.pub — OpenSSH)"
+                                 Content="Public Key (.pub - OpenSSH)"
                                  IsChecked="True"
                                  IsCheckedChanged="OnOverlayExportTypeChanged" />
                     <RadioButton x:Name="OverlayPrivateKeyRadio"
-                                 Content="Private Key (.pem — PKCS#8 / OpenSSH)"
+                                 Content="Private Key (.pem - PKCS#8 / OpenSSH)"
                                  IsCheckedChanged="OnOverlayExportTypeChanged" />
                     <StackPanel x:Name="OverlayExportPasswordPanel"
                                 Spacing="8"

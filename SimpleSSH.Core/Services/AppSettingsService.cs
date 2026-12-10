@@ -37,9 +37,38 @@ public sealed class AppSettingsService
                 Directory.CreateDirectory(dir);
             }
 
-            await using var stream = File.Create(_settingsFilePath);
-            await JsonSerializer.SerializeAsync(stream, settings, SimpleSshJsonContext.Default.AppSettings)
-                .ConfigureAwait(false);
+            var json = JsonSerializer.Serialize(settings, SimpleSshJsonContext.Default.AppSettings);
+            var tempPath = _settingsFilePath + ".tmp";
+            await File.WriteAllTextAsync(tempPath, json).ConfigureAwait(false);
+            File.Move(tempPath, _settingsFilePath, overwrite: true);
+        }
+        catch
+        {
+            // Keep running even if settings file write fails.
+        }
+    }
+
+    /// <summary>
+    /// Synchronously normalizes and atomically persists <paramref name="settings"/> to disk.
+    /// Used during desktop window shutdown where async writes might not finish before exit.
+    /// </summary>
+    public void Save(AppSettings settings)
+    {
+        NormalizeDefaults(settings);
+        Current = settings;
+
+        try
+        {
+            var dir = Path.GetDirectoryName(_settingsFilePath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var json = JsonSerializer.Serialize(settings, SimpleSshJsonContext.Default.AppSettings);
+            var tempPath = _settingsFilePath + ".tmp";
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, _settingsFilePath, overwrite: true);
         }
         catch
         {

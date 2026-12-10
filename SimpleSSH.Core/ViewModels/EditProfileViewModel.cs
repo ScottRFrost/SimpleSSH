@@ -258,7 +258,7 @@ public partial class EditProfileViewModel : ObservableObject
         IsExistingProfile = true;
         PageTitle = string.IsNullOrWhiteSpace(profile.Name)
             ? $"Edit Profile ({profile.DisplayEndpoint})"
-            : $"Edit Profile — {profile.Name}";
+            : $"Edit Profile - {profile.Name}";
         PopulateFields(profile);
     }
 

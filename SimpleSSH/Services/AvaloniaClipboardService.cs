@@ -6,6 +6,9 @@ using SimpleSSH.Core.Abstractions;
 
 namespace SimpleSSH.Services;
 
+/// <summary>
+/// Avalonia implementation of <see cref="IClipboardService"/> supporting both Desktop and SingleView lifetimes.
+/// </summary>
 public sealed class AvaloniaClipboardService : IClipboardService
 {
     public async Task<string?> GetTextAsync()

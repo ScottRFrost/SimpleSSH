@@ -4,6 +4,9 @@ using SimpleSSH.Core.Abstractions;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Modal desktop dialog letting users choose which saved credentials to include in a connection export.
+/// </summary>
 public partial class ConnectionExportDialog : Window
 {
     public ConnectionExportDialog()

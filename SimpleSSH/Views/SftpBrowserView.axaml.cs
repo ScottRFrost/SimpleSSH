@@ -8,6 +8,9 @@ using SimpleSSH.Core.ViewModels;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Dual-pane local and remote SFTP file browser view with drag/double-click transfer and context menus.
+/// </summary>
 public partial class SftpBrowserView : UserControl
 {
     public SftpBrowserView()

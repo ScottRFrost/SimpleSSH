@@ -10,7 +10,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition FluentDark { get; } = new(
         Id: "fluent-dark",
         Name: "Fluent Dark",
-        Description: "Windows 11 Terminal dark neutral surfaces & Fluent blue accent",
+        Description: "Windows 11 dark surfaces & Fluent blue",
         IsLight: false,
         Surface: "#131313",
         SurfaceContainerLowest: "#0E0E0E",
@@ -49,7 +49,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition FluentLight { get; } = new(
         Id: "fluent-light",
         Name: "Fluent Light",
-        Description: "Warm alabaster WinUI surfaces with high-contrast Fluent blue",
+        Description: "Warm light surfaces & Fluent blue",
         IsLight: true,
         Surface: "#FCF9F8",
         SurfaceContainerLowest: "#FFFFFF",
@@ -88,7 +88,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition Dracula { get; } = new(
         Id: "dracula",
         Name: "Dracula",
-        Description: "Iconic dark vampire theme with vibrant purple, pink & green",
+        Description: "Dark vampire palette with purple & pink",
         IsLight: false,
         Surface: "#282A36",
         SurfaceContainerLowest: "#1E1F29",
@@ -127,7 +127,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition Nord { get; } = new(
         Id: "nord",
         Name: "Nord",
-        Description: "Arctic, north-bluish clean & calm dark palette",
+        Description: "Arctic north-bluish calm dark palette",
         IsLight: false,
         Surface: "#2E3440",
         SurfaceContainerLowest: "#242933",
@@ -166,7 +166,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition OneDarkPro { get; } = new(
         Id: "one-dark-pro",
         Name: "One Dark Pro",
-        Description: "Atom & VS Code classic balanced slate with crisp sky accents",
+        Description: "Classic slate dark with sky blue accents",
         IsLight: false,
         Surface: "#282C34",
         SurfaceContainerLowest: "#21252B",
@@ -205,7 +205,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition CatppuccinMocha { get; } = new(
         Id: "catppuccin-mocha",
         Name: "Catppuccin Mocha",
-        Description: "Soothing warm dark pastel theme with lavender & sapphire",
+        Description: "Warm dark pastel with lavender & blue",
         IsLight: false,
         Surface: "#1E1E2E",
         SurfaceContainerLowest: "#11111B",
@@ -244,7 +244,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition TokyoNight { get; } = new(
         Id: "tokyo-night",
         Name: "Tokyo Night",
-        Description: "Clean midnight indigo inspired by Tokyo city lights",
+        Description: "Midnight indigo inspired by Tokyo lights",
         IsLight: false,
         Surface: "#1A1B26",
         SurfaceContainerLowest: "#16161E",
@@ -283,7 +283,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition SolarizedDark { get; } = new(
         Id: "solarized-dark",
         Name: "Solarized Dark",
-        Description: "Precision teal-slate engineered for low eye strain",
+        Description: "Precision teal-slate for low eye strain",
         IsLight: false,
         Surface: "#002B36",
         SurfaceContainerLowest: "#001E26",
@@ -322,7 +322,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition SolarizedLight { get; } = new(
         Id: "solarized-light",
         Name: "Solarized Light",
-        Description: "Classic warm cream daylight palette with crisp contrast",
+        Description: "Warm cream daylight with crisp contrast",
         IsLight: true,
         Surface: "#FDF6E3",
         SurfaceContainerLowest: "#FFFDF7",
@@ -361,7 +361,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition Andromeda { get; } = new(
         Id: "andromeda",
         Name: "Andromeda",
-        Description: "Deep midnight slate with neon cyan, lime & coral accents",
+        Description: "Midnight slate with neon cyan & coral",
         IsLight: false,
         Surface: "#23262E",
         SurfaceContainerLowest: "#1B1E25",
@@ -400,7 +400,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition Gruvbox { get; } = new(
         Id: "gruvbox",
         Name: "Gruvbox",
-        Description: "Warm retro groove with earthy amber, olive & terracotta tones",
+        Description: "Warm retro amber, olive & terracotta",
         IsLight: false,
         Surface: "#282828",
         SurfaceContainerLowest: "#1D2021",
@@ -439,7 +439,7 @@ public static class AppThemeCatalog
     public static AppThemeDefinition MonokaiNoob { get; } = new(
         Id: "monokai-noob",
         Name: "Monokai Noob",
-        Description: "Rich charcoal studio palette with vivid gold, magenta & mint highlights",
+        Description: "Charcoal studio with gold & magenta",
         IsLight: false,
         Surface: "#2D2A2E",
         SurfaceContainerLowest: "#221F22",

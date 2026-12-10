@@ -161,6 +161,11 @@
             <Setter Property="BorderBrush" Value="{DynamicResource OutlineVariantBrush}" />
         </Style>
 
+        <Style Selector="Border.tab-item.dragging">
+            <Setter Property="Opacity" Value="0.82" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+        </Style>
+
         <!-- TextBox / ComboBox / CheckBox / RadioButton -->
         <Style Selector="TextBox">
             <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />

@@ -4,6 +4,9 @@ using SimpleSSH.Core.ViewModels;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Application settings view for themes, profile storage encryption, SFTP sync, local shell, and transfer preferences.
+/// </summary>
 public partial class SettingsView : UserControl
 {
     public SettingsView()

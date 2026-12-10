@@ -12,12 +12,13 @@ It features a dark-mode-by-default interface modeled after Windows Terminal, a h
 - **Built-In Local Terminal (`Local Shell`)**: Launch your configured local shell (`powershell.exe` on Windows, `$SHELL` / `/bin/zsh` on macOS, `$SHELL` / `/bin/bash` on Linux) in a new tab using a native Windows ConPTY / POSIX PTY session inside Settings or from the Saved Profiles launcher.
 - **Dual-Pane SFTP Browser**: Click `SFTP` on any connected session toolbar to open a synchronized dual-pane explorer (Local filesystem left, remote SFTP right) with double-click file transfers, right-click recursive folder transfers, `Edit` in local default editor, destructive `Delete File` / `Delete Folder` confirmation menus, live progress, and cancellation.
 - **SFTP Profile Sync & AES-256-GCM Storage Encryption**: Set an optional storage password in Settings to encrypt profiles and managed SSH keys (`AES-256-GCM` + 600,000-iteration `PBKDF2-HMAC-SHA512`) and optionally sync your vault file with any configured SSH host over SFTP (manual `Sync Now` or automatic startup sync).
+- **Segmented SFTP Downloads**: Accelerate large remote file transfers by downloading concurrent byte-range segments (similar to `lftp pget`) with configurable size threshold and segment count in Settings, live side-by-side per-segment progress bars, automatic local reassembly, and exact file-size verification.
 - **GPU-Accelerated Terminal Renderer**: Direct SkiaSharp 3 cell-grid renderer supporting 16-color Campbell Dark, 256-color, 24-bit TrueColor, batched ASCII runs, pixel-aligned vector Box Drawing (`╭╮╯╰`), Block Elements, Braille graphs (`btop`), drag-to-copy selection, right-click paste, scrollback history, and SGR/X10 mouse tracking.
 - **Language-Independent Password Prompt Auto-Fill**: Multi-layer detection for interactive password prompts (`sudo`, `su`, `doas`, `ssh`, PAM, multilingual & no-echo prompts, excluding 2FA/TOTP) reveals a one-click `Fill Password` button in the top session bar to submit the active session's password.
 - **Encrypted Profile & Private Key Storage**: Optional storage password in Settings encrypts profiles and managed SSH keys using built-in **AES-256-GCM** with **600,000-iteration PBKDF2-HMAC-SHA512** and prompts to unlock on startup without overwriting a locked vault.
 - **Managed SSH Key Store in Settings**: Generate **Ed25519**, **RSA (2048/4096)**, and **ECDSA (P-256/384/521)** keys, import `.pem`/`.ppk`/`.bpk`/`.key` files (with or without passphrase), export public (`.pub`) or private keys (with optional encryption password), and assign keys via dropdown in profiles.
 - **Shared Per-Server SSH Connection Pool**: Terminal tabs, SFTP sessions, and SSH port-forwarding tunnels targeting the same `username@host:port` share a single `SshClient` connection, staying open until all leases are released.
-- **Headless & Startup Port Forwarding**: Configure **Local (`-L`)**, **Remote (`-R`)**, and **Dynamic SOCKS5 (`-D`)** tunnels per profile, with optional automatic startup when the app launches—even without an active terminal tab.
+- **Headless & Startup Port Forwarding**: Configure **Local (`-L`)**, **Remote (`-R`)**, and **Dynamic SOCKS5 (`-D`)** tunnels per profile, with optional automatic startup when the app launches - even without an active terminal tab.
 - **Flexible Authentication & 2FA/TOTP**: Combine Password, Managed Private Key, Keyboard-Interactive, and RFC 6238 TOTP (with Base32 / `otpauth://` auto-fill or interactive prompting).
 - **Full SSH.NET Profile Customization**: Configure timeouts, keep-alives, proxy (`HTTP`, `SOCKS4`, `SOCKS5`), PTY dimensions, host key SHA-256 fingerprint verification, and drag-and-drop / `▲`/`▼` priority-ordered Encryption, KEX, Host Key, and HMAC algorithms.
 - **NativeAOT & Zero-Reflection Design**: Uses compiled Avalonia XAML bindings, source-generated `System.Text.Json` (`SimpleSshJsonContext`), and static dependency wiring (`AppCompositionRoot`).
@@ -61,7 +62,7 @@ dotnet run --project SimpleSSH.Desktop/SimpleSSH.Desktop.csproj -c Debug
 Compiling a self-contained NativeAOT executable requires the .NET 11 SDK plus a platform C/C++ compiler and linker toolchain on the target OS.
 
 ### Windows Desktop (`win-x64` / `win-arm64`)
-You do **not** need the full Visual Studio IDE—you can continue using VS Code and install only **Build Tools for Visual Studio**:
+You do **not** need the full Visual Studio IDE - you can continue using VS Code and install only **Build Tools for Visual Studio**:
 
 - **Download Page**: https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022
 - **Direct Installer (`vs_buildtools.exe`)**: https://aka.ms/vs/17/release/vs_buildtools.exe

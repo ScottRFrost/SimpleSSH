@@ -6,6 +6,9 @@ using SimpleSSH.Views;
 
 namespace SimpleSSH;
 
+/// <summary>
+/// Root Avalonia application configuring resources, dark theme defaults, desktop tray lifetime, and mobile single-view lifetime.
+/// </summary>
 public partial class App : Application
 {
     public AppCompositionRoot? Services { get; private set; }

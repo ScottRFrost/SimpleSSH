@@ -53,7 +53,15 @@ public sealed class ProfileStorageService
 
         var expectedBytes = Encoding.UTF8.GetBytes(_sessionPassword!);
         var candidateBytes = Encoding.UTF8.GetBytes(candidate);
-        return CryptographicOperations.FixedTimeEquals(expectedBytes, candidateBytes);
+        try
+        {
+            return CryptographicOperations.FixedTimeEquals(expectedBytes, candidateBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(expectedBytes);
+            CryptographicOperations.ZeroMemory(candidateBytes);
+        }
     }
 
     public async Task<bool> VerifyEncryptionPassphraseAsync(

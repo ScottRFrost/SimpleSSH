@@ -7,6 +7,9 @@ using SimpleSSH.Core.Abstractions;
 
 namespace SimpleSSH.Services;
 
+/// <summary>
+/// Avalonia StorageProvider-backed file and folder picker with Android content URI staging support.
+/// </summary>
 public sealed class AvaloniaFilePickerService : IFilePickerService
 {
     private readonly IAppPathsProvider _pathsProvider;

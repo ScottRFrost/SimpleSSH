@@ -170,6 +170,13 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
 
     public event EventHandler? SettingsChanged;
 
+    /// <summary>
+    /// Raised when a navigation or sidebar launch action expects the active tab and its workspace to receive focus.
+    /// </summary>
+    public event EventHandler? ActiveTabFocusRequested;
+
+    private void RequestActiveTabFocus() => ActiveTabFocusRequested?.Invoke(this, EventArgs.Empty);
+
     public void NotifySettingsChanged()
     {
         OnPropertyChanged(nameof(LocalShellSummary));
@@ -323,10 +330,28 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             .ThenBy(p => p.DisplayEndpoint, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        SavedProfiles.Clear();
-        foreach (var profile in sorted)
+        // Skip clearing and re-populating ObservableCollection when the order has not changed
+        // so sidebar containers are not torn down unnecessarily.
+        var unchanged = sorted.Count == SavedProfiles.Count;
+        if (unchanged)
         {
-            SavedProfiles.Add(profile);
+            for (var i = 0; i < sorted.Count; i++)
+            {
+                if (!ReferenceEquals(sorted[i], SavedProfiles[i]))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
+
+        if (!unchanged)
+        {
+            SavedProfiles.Clear();
+            foreach (var profile in sorted)
+            {
+                SavedProfiles.Add(profile);
+            }
         }
 
         RebuildFilteredProfiles();
@@ -364,12 +389,26 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     {
         void Apply()
         {
-            var numConnected = Tabs.Count(t => t.IsConnected && !t.IsSftpTab && !t.IsLocalShellTab && !t.IsPortForwardsTab && !t.IsEditProfileTab);
-            var numPortForwards = AllPortForwards.Count(pf => pf.IsActive);
-            var formatted = $"SimpleSSH - {numConnected} terminal connections - {numPortForwards} port forwards";
+            var numConnected = 0;
+            foreach (var tab in Tabs)
+            {
+                if (tab.IsConnected && !tab.IsSftpTab && !tab.IsLocalShellTab && !tab.IsPortForwardsTab && !tab.IsEditProfileTab)
+                {
+                    numConnected++;
+                }
+            }
+
+            var numPortForwards = 0;
+            foreach (var pf in AllPortForwards)
+            {
+                if (pf.IsActive)
+                {
+                    numPortForwards++;
+                }
+            }
 
             ActivePortForwardCount = numPortForwards;
-            WindowTitle = formatted;
+            WindowTitle = $"SimpleSSH - {numConnected} terminal connections - {numPortForwards} port forwards";
         }
 
         if (_uiDispatcher.CheckAccess())
@@ -408,8 +447,11 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             else
             {
                 NewTab();
+                return;
             }
         }
+
+        RequestActiveTabFocus();
     }
 
     [RelayCommand]
@@ -434,10 +476,12 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     [RelayCommand]
     private void NewTab()
     {
+        NavigateToMain();
         var tab = CreateTrackedTab();
         Tabs.Add(tab);
         SelectedTab = tab;
         UpdateWindowTitle();
+        RequestActiveTabFocus();
     }
 
     [RelayCommand]
@@ -446,7 +490,23 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         if (tab is not null && Tabs.Contains(tab))
         {
             SelectedTab = tab;
+            RequestActiveTabFocus();
         }
+    }
+
+    /// <summary>
+    /// Reorders a workspace tab in <see cref="Tabs"/> during drag-and-drop while keeping selection intact.
+    /// </summary>
+    public void MoveTab(int oldIndex, int newIndex)
+    {
+        if (oldIndex < 0 || oldIndex >= Tabs.Count ||
+            newIndex < 0 || newIndex >= Tabs.Count ||
+            oldIndex == newIndex)
+        {
+            return;
+        }
+
+        Tabs.Move(oldIndex, newIndex);
     }
 
     [RelayCommand]
@@ -518,6 +578,8 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             copy = CreateTrackedTab();
         }
 
+        NavigateToMain();
+
         if (!Tabs.Contains(copy))
         {
             copy.ConnectionStateChanged += OnTabConnectionStateChanged;
@@ -526,6 +588,7 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
 
         SelectedTab = copy;
         UpdateWindowTitle();
+        RequestActiveTabFocus();
 
         if (shouldAutoConnect)
         {
@@ -542,10 +605,12 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             ManagedKeys,
             _appSettingsService.Current);
 
+        NavigateToMain();
         localTab.ConnectionStateChanged += OnTabConnectionStateChanged;
         Tabs.Add(localTab);
         SelectedTab = localTab;
         UpdateWindowTitle();
+        RequestActiveTabFocus();
 
         await localTab.ConnectCommand.ExecuteAsync(null);
     }
@@ -571,10 +636,12 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             () => _appSettingsService.Current,
             _authPrompter);
 
+        NavigateToMain();
         sftpTab.ConnectionStateChanged += OnTabConnectionStateChanged;
         Tabs.Add(sftpTab);
         SelectedTab = sftpTab;
         UpdateWindowTitle();
+        RequestActiveTabFocus();
 
         if (sftpTab.SftpSession is not null)
         {
@@ -594,6 +661,7 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         var targetTab = PrepareTabForProfile(profile);
         targetTab.ShowTerminalView = false;
         UpdateWorkbenchProfileSelection(profile.Id);
+        RequestActiveTabFocus();
     }
 
     [RelayCommand]
@@ -607,6 +675,7 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         NavigateToMain();
         var targetTab = PrepareTabForProfile(profile);
         UpdateWorkbenchProfileSelection(profile.Id);
+        RequestActiveTabFocus();
         await targetTab.ConnectCommand.ExecuteAsync(null);
     }
 
@@ -1041,7 +1110,6 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     {
         await _connectionManager.StopPortForwardAsync(rule);
         SyncPortForwardConnectionStates();
-        UpdateWindowTitle();
     }
 
     public async Task DeletePortForwardRuleAsync(SshPortForwardRule rule)
@@ -1057,7 +1125,6 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         AllPortForwards.Remove(rule);
         await SaveVaultAsync();
         SyncPortForwardConnectionStates();
-        UpdateWindowTitle();
     }
 
     public async Task TogglePortForwardAutoStartAsync(SshPortForwardRule rule)
@@ -1092,7 +1159,6 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
 
         var result = await _connectionManager.StartPortForwardAsync(owner, rule);
         SyncPortForwardConnectionStates();
-        UpdateWindowTitle();
         return result;
     }
 
@@ -1213,7 +1279,13 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     private SshTabViewModel PrepareTabForProfile(SshConnectionProfile profile)
     {
         var targetTab = SelectedTab;
-        if (targetTab is null || targetTab.IsSftpTab || targetTab.IsPortForwardsTab || targetTab.IsEditProfileTab || targetTab.IsConnected || targetTab.IsConnecting)
+        if (targetTab is null ||
+            targetTab.IsSftpTab ||
+            targetTab.IsLocalShellTab ||
+            targetTab.IsPortForwardsTab ||
+            targetTab.IsEditProfileTab ||
+            targetTab.IsConnected ||
+            targetTab.IsConnecting)
         {
             targetTab = CreateTrackedTab();
             Tabs.Add(targetTab);
@@ -1240,7 +1312,6 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     private void OnPoolStateChanged(object? sender, EventArgs e)
     {
         SyncPortForwardConnectionStates();
-        UpdateWindowTitle();
     }
 
     private void OnHostKeyFingerprintDiscovered(object? sender, HostKeyDiscoveredEventArgs e)
@@ -1307,7 +1378,6 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         }
 
         SyncPortForwardConnectionStates();
-        UpdateWindowTitle();
     }
 
     private async Task StartAutoConnectPortForwardsOnStartupAsync()
@@ -1326,7 +1396,6 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         }
 
         SyncPortForwardConnectionStates();
-        UpdateWindowTitle();
     }
 
     private void RebuildPortForwardsIndex()
@@ -1357,15 +1426,25 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     {
         void Sync()
         {
+            Dictionary<Guid, SshConnectionProfile>? profileById = AllPortForwards.Count > 0
+                ? new Dictionary<Guid, SshConnectionProfile>(SavedProfiles.Count)
+                : null;
+
             foreach (var profile in SavedProfiles)
             {
                 profile.IsConnected = _connectionManager.IsServerConnected(profile);
+                if (profileById is not null)
+                {
+                    profileById[profile.Id] = profile;
+                }
             }
 
+            List<SshPortForwardRule>? activeRules = null;
             foreach (var rule in AllPortForwards)
             {
-                var owner = SavedProfiles.FirstOrDefault(p => p.Id == rule.ProfileId);
-                var connected = owner is not null && owner.IsConnected;
+                var connected = profileById is not null &&
+                    profileById.TryGetValue(rule.ProfileId, out var owner) &&
+                    owner.IsConnected;
                 rule.IsProfileConnected = connected;
 
                 var isRuleActive = connected && _connectionManager.IsPortForwardActive(rule.Id);
@@ -1376,6 +1455,8 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
                     {
                         rule.StatusText = "Active";
                     }
+                    activeRules ??= [];
+                    activeRules.Add(rule);
                 }
                 else if (!rule.StatusText.StartsWith("Error:", StringComparison.Ordinal))
                 {
@@ -1383,33 +1464,39 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
                 }
             }
 
-            var activeRules = AllPortForwards.Where(r => r.IsActive).ToList();
-            ActivePortForwardCount = activeRules.Count;
+            ActivePortForwardCount = activeRules?.Count ?? 0;
 
             foreach (var tab in Tabs)
             {
-                if (tab.IsSftpTab || tab.IsLocalShellTab || tab.IsPortForwardsTab || tab.IsEditProfileTab)
+                if (tab.IsSftpTab || tab.IsLocalShellTab || tab.IsPortForwardsTab || tab.IsEditProfileTab || activeRules is null)
                 {
                     tab.UpdateActiveForwardsSummary(0, null);
                     continue;
                 }
 
-                var matchingRules = activeRules.Where(r =>
+                var matchCount = 0;
+                string? firstDesc = null;
+                var tabHost = tab.Host.Trim();
+                var tabPort = tab.Port is > 0 and <= 65535 ? tab.Port : 22;
+                var tabUser = tab.Username.Trim();
+
+                foreach (var rule in activeRules)
                 {
-                    if (tab.SourceProfileId is { } pid && r.ProfileId == pid)
+                    var isMatch = (tab.SourceProfileId is { } pid && rule.ProfileId == pid) ||
+                        (profileById is not null &&
+                         profileById.TryGetValue(rule.ProfileId, out var owner) &&
+                         owner.Host.Equals(tabHost, StringComparison.OrdinalIgnoreCase) &&
+                         owner.Port == tabPort &&
+                         owner.Username.Equals(tabUser, StringComparison.Ordinal));
+
+                    if (isMatch)
                     {
-                        return true;
+                        matchCount++;
+                        firstDesc ??= rule.MappingSummary;
                     }
+                }
 
-                    var owner = SavedProfiles.FirstOrDefault(p => p.Id == r.ProfileId);
-                    return owner is not null &&
-                           owner.Host.Equals(tab.Host.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                           owner.Port == (tab.Port is > 0 and <= 65535 ? tab.Port : 22) &&
-                           owner.Username.Equals(tab.Username.Trim(), StringComparison.Ordinal);
-                }).ToList();
-
-                var firstDesc = matchingRules.FirstOrDefault()?.MappingSummary;
-                tab.UpdateActiveForwardsSummary(matchingRules.Count, firstDesc);
+                tab.UpdateActiveForwardsSummary(matchCount, firstDesc);
             }
 
             UpdateWindowTitle();

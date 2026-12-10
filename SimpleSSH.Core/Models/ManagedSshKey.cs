@@ -33,5 +33,5 @@ public sealed class ManagedSshKey
     [JsonIgnore]
     public string DisplayLabel => string.IsNullOrWhiteSpace(Name)
         ? $"{AlgorithmDisplay}"
-        : $"{Name} — {AlgorithmDisplay}";
+        : $"{Name} - {AlgorithmDisplay}";
 }

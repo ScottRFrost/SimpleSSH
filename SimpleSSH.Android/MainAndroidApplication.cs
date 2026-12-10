@@ -6,6 +6,9 @@ using Avalonia.Android;
 
 namespace SimpleSSH.Android;
 
+/// <summary>
+/// Android <see cref="AvaloniaAndroidApplication{TApp}"/> bootstrapper for SimpleSSH.
+/// </summary>
 [Application]
 public class MainAndroidApplication : AvaloniaAndroidApplication<SimpleSSH.App>
 {

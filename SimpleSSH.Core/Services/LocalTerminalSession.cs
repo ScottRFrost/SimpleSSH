@@ -243,7 +243,7 @@ public sealed class LocalTerminalSession : IDisposable
                 var charsDecoded = _utf8Decoder.GetChars(byteBuffer, 0, bytesRead, charBuffer, 0, flush: false);
                 if (charsDecoded > 0)
                 {
-                    _buffer.Append(new string(charBuffer, 0, charsDecoded));
+                    _buffer.Append(charBuffer.AsSpan(0, charsDecoded));
                     if (_scrollOffset > 0)
                     {
                         _scrollOffset = Math.Min(_scrollOffset, _buffer.ScrollbackCount);

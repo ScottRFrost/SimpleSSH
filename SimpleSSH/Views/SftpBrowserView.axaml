@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:SimpleSSH.Core.ViewModels"
              xmlns:models="using:SimpleSSH.Core.Models"
+             xmlns:controls="using:SimpleSSH.Controls"
              x:Class="SimpleSSH.Views.SftpBrowserView"
              x:Name="RootSftpView"
              x:DataType="vm:SftpSessionViewModel"
@@ -134,7 +135,8 @@
                             <TextBlock Classes="mono-sm"
                                        Text="{Binding EndpointLabel}"
                                        Foreground="{DynamicResource PrimaryBrush}"
-                                       TextTrimming="CharacterEllipsis" />
+                                       TextTrimming="CharacterEllipsis"
+                                       controls:EllipsisToolTip.ShowWhenTruncated="True" />
                             <TextBlock FontSize="11"
                                        Text="{Binding StatusText}"
                                        Foreground="{DynamicResource SuccessBrush}" />

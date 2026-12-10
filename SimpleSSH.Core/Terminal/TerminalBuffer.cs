@@ -31,8 +31,15 @@ public sealed class TerminalBuffer
 {
     public const int MaxScrollbackLines = 2000;
 
+    private static readonly TerminalPromptContext AltScreenPromptContext = new(true, 0, 0, string.Empty, []);
+
     private readonly Lock _sync = new();
-    private readonly List<TerminalCell[]> _scrollback = [];
+    private readonly TerminalCell[]?[] _scrollbackRing = new TerminalCell[MaxScrollbackLines][];
+    private int _scrollbackHead;
+    private int _scrollbackCount;
+
+    // Small per-buffer scratch array used under _sync to recycle scrolled-off or evicted rows without allocating.
+    private readonly TerminalCell[]?[] _recycledRowScratch = new TerminalCell[64][];
 
     private TerminalCell[][] _mainScreen;
     private TerminalCell[][] _altScreen;
@@ -85,7 +92,9 @@ public sealed class TerminalBuffer
     }
 
     private ParseState _state = ParseState.Ground;
-    private readonly StringBuilder _seqBuffer = new(64);
+    private readonly char[] _csiBuffer = new char[512];
+    private int _csiLength;
+    private readonly StringBuilder _seqBuffer = new(256);
     private char _escapeIntermediate;
     private bool _stringSawEsc;
     private char? _pendingHighSurrogate;
@@ -136,7 +145,7 @@ public sealed class TerminalBuffer
 
     public int ScrollbackCount
     {
-        get { lock (_sync) return _inAltScreen ? 0 : _scrollback.Count; }
+        get { lock (_sync) return _inAltScreen ? 0 : _scrollbackCount; }
     }
 
     public void Resize(int columns, int rows)
@@ -183,7 +192,18 @@ public sealed class TerminalBuffer
 
     public void Append(string chunk)
     {
-        if (string.IsNullOrEmpty(chunk))
+        if (!string.IsNullOrEmpty(chunk))
+        {
+            Append(chunk.AsSpan());
+        }
+    }
+
+    /// <summary>
+    /// Decodes and applies a span of terminal characters directly without intermediate string allocations.
+    /// </summary>
+    public void Append(ReadOnlySpan<char> chunk)
+    {
+        if (chunk.IsEmpty)
         {
             return;
         }
@@ -242,7 +262,7 @@ public sealed class TerminalBuffer
     {
         lock (_sync)
         {
-            var maxScroll = _inAltScreen ? 0 : _scrollback.Count;
+            var maxScroll = _inAltScreen ? 0 : _scrollbackCount;
             var effectiveOffset = Math.Clamp(requestedScrollOffset, 0, maxScroll);
             var grid = ActiveScreen;
             var flat = new TerminalCell[_rows * _columns];
@@ -256,15 +276,15 @@ public sealed class TerminalBuffer
             }
             else
             {
-                // Visual row 0 begins at (_scrollback.Count - effectiveOffset) inside virtual history
-                var firstVirtualRow = _scrollback.Count - effectiveOffset;
+                // Visual row 0 begins at (_scrollbackCount - effectiveOffset) inside virtual history
+                var firstVirtualRow = _scrollbackCount - effectiveOffset;
                 for (var r = 0; r < _rows; r++)
                 {
                     var virtualIdx = firstVirtualRow + r;
                     var destOffset = r * _columns;
-                    if (virtualIdx < _scrollback.Count)
+                    if (virtualIdx < _scrollbackCount)
                     {
-                        var histRow = _scrollback[virtualIdx];
+                        var histRow = GetScrollbackRow(virtualIdx);
                         var copyLen = Math.Min(histRow.Length, _columns);
                         Array.Copy(histRow, 0, flat, destOffset, copyLen);
                         if (copyLen < _columns)
@@ -274,7 +294,7 @@ public sealed class TerminalBuffer
                     }
                     else
                     {
-                        var screenRow = virtualIdx - _scrollback.Count;
+                        var screenRow = virtualIdx - _scrollbackCount;
                         if (screenRow < _rows)
                         {
                             Array.Copy(grid[screenRow], 0, flat, destOffset, _columns);
@@ -301,6 +321,11 @@ public sealed class TerminalBuffer
     {
         lock (_sync)
         {
+            if (_inAltScreen)
+            {
+                return AltScreenPromptContext;
+            }
+
             var grid = ActiveScreen;
             var sb = new StringBuilder(128);
             var rowIdx = Math.Clamp(_cursorRow, 0, _rows - 1);
@@ -319,22 +344,19 @@ public sealed class TerminalBuffer
                 }
             }
 
-            if (!_inAltScreen)
+            for (var h = _scrollbackCount - 1; h >= 0 && prev.Count < 3; h--)
             {
-                for (var h = _scrollback.Count - 1; h >= 0 && prev.Count < 3; h--)
+                sb.Clear();
+                var histRow = GetScrollbackRow(h);
+                AppendRowText(sb, histRow, histRow.Length);
+                var line = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(line))
                 {
-                    sb.Clear();
-                    var histRow = _scrollback[h];
-                    AppendRowText(sb, histRow, histRow.Length);
-                    var line = sb.ToString().Trim();
-                    if (!string.IsNullOrEmpty(line))
-                    {
-                        prev.Add(line);
-                    }
+                    prev.Add(line);
                 }
             }
 
-            return new TerminalPromptContext(_inAltScreen, _cursorRow, _cursorCol, currentRowText, [.. prev]);
+            return new TerminalPromptContext(false, _cursorRow, _cursorCol, currentRowText, [.. prev]);
         }
     }
 
@@ -347,8 +369,9 @@ public sealed class TerminalBuffer
 
             if (!_inAltScreen)
             {
-                foreach (var row in _scrollback)
+                for (var h = 0; h < _scrollbackCount; h++)
                 {
+                    var row = GetScrollbackRow(h);
                     AppendRowText(sb, row, row.Length);
                     sb.AppendLine();
                 }
@@ -431,7 +454,7 @@ public sealed class TerminalBuffer
 
     private void ResetInternalState()
     {
-        _scrollback.Clear();
+        ClearScrollback();
         _inAltScreen = false;
         _mainScreen = AllocateGrid(_rows, _columns);
         _altScreen = AllocateGrid(_rows, _columns);
@@ -460,6 +483,7 @@ public sealed class TerminalBuffer
         _g1Charset = 'B';
         _useG1 = false;
         _state = ParseState.Ground;
+        _csiLength = 0;
         _seqBuffer.Clear();
         _escapeIntermediate = '\0';
         _stringSawEsc = false;
@@ -550,7 +574,7 @@ public sealed class TerminalBuffer
         {
             if (cp == 0x9B) // C1 CSI
             {
-                _seqBuffer.Clear();
+                _csiLength = 0;
                 _state = ParseState.CsiEntry;
             }
             else if (cp == 0x9D) // C1 OSC
@@ -577,7 +601,7 @@ public sealed class TerminalBuffer
         switch (cp)
         {
             case '[':
-                _seqBuffer.Clear();
+                _csiLength = 0;
                 _state = ParseState.CsiEntry;
                 return;
 
@@ -727,15 +751,16 @@ public sealed class TerminalBuffer
 
         if (cp is >= 0x40 and <= 0x7E)
         {
-            var seq = _seqBuffer.ToString();
+            var seqLen = _csiLength;
+            _csiLength = 0;
             _state = ParseState.Ground;
-            ExecuteCsi(seq, (char)cp, ref responses);
+            ExecuteCsi(_csiBuffer.AsSpan(0, seqLen), (char)cp, ref responses);
             return;
         }
 
-        if (_seqBuffer.Length < 512 && cp <= 0x7F)
+        if (_csiLength < _csiBuffer.Length && cp <= 0x7F)
         {
-            _seqBuffer.Append((char)cp);
+            _csiBuffer[_csiLength++] = (char)cp;
         }
     }
 
@@ -919,7 +944,7 @@ public sealed class TerminalBuffer
         }
     }
 
-    private void ExecuteCsi(string rawParams, char finalChar, ref List<string>? responses)
+    private void ExecuteCsi(ReadOnlySpan<char> rawParams, char finalChar, ref List<string>? responses)
     {
         char prefix = '\0';
         var paramStart = 0;
@@ -945,27 +970,16 @@ public sealed class TerminalBuffer
             return;
         }
 
-        var parts = body.Length == 0 ? [] : body.Split(';');
-        int GetParam(int idx, int defaultVal)
-        {
-            if (idx >= parts.Length || string.IsNullOrEmpty(parts[idx]))
-            {
-                return defaultVal;
-            }
-            var colonIdx = parts[idx].IndexOf(':');
-            var token = colonIdx >= 0 ? parts[idx][..colonIdx] : parts[idx];
-            return int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var v)
-                ? v
-                : defaultVal;
-        }
-
         if (prefix == '?')
         {
-            if (finalChar is 'h' or 'l')
+            if (finalChar is 'h' or 'l' && !body.IsEmpty)
             {
                 var set = finalChar == 'h';
-                foreach (var part in parts)
+                var rem = body;
+                var hasMore = true;
+                while (hasMore)
                 {
+                    var part = ReadNextToken(ref rem, ';', out hasMore);
                     if (int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
                     {
                         SetPrivateMode(mode, set);
@@ -993,54 +1007,54 @@ public sealed class TerminalBuffer
         switch (finalChar)
         {
             case '@': // ICH
-                InsertCharacters(Math.Max(1, GetParam(0, 1)));
+                InsertCharacters(Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'A': // CUU
                 _pendingWrap = false;
                 var minRow = _cursorRow >= _scrollTop ? _scrollTop : 0;
-                _cursorRow = Math.Max(minRow, _cursorRow - Math.Max(1, GetParam(0, 1)));
+                _cursorRow = Math.Max(minRow, _cursorRow - Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'B': // CUD
                 _pendingWrap = false;
                 var maxRow = _cursorRow <= _scrollBottom ? _scrollBottom : _rows - 1;
-                _cursorRow = Math.Min(maxRow, _cursorRow + Math.Max(1, GetParam(0, 1)));
+                _cursorRow = Math.Min(maxRow, _cursorRow + Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'C': // CUF
                 _pendingWrap = false;
-                _cursorCol = Math.Min(_columns - 1, _cursorCol + Math.Max(1, GetParam(0, 1)));
+                _cursorCol = Math.Min(_columns - 1, _cursorCol + Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'D': // CUB
                 _pendingWrap = false;
-                _cursorCol = Math.Max(0, _cursorCol - Math.Max(1, GetParam(0, 1)));
+                _cursorCol = Math.Max(0, _cursorCol - Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'E': // CNL
                 _pendingWrap = false;
                 _cursorCol = 0;
-                _cursorRow = Math.Min(_rows - 1, _cursorRow + Math.Max(1, GetParam(0, 1)));
+                _cursorRow = Math.Min(_rows - 1, _cursorRow + Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'F': // CPL
                 _pendingWrap = false;
                 _cursorCol = 0;
-                _cursorRow = Math.Max(0, _cursorRow - Math.Max(1, GetParam(0, 1)));
+                _cursorRow = Math.Max(0, _cursorRow - Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'G': // CHA
             case '`': // HPA
                 _pendingWrap = false;
-                _cursorCol = Math.Clamp(GetParam(0, 1) - 1, 0, _columns - 1);
+                _cursorCol = Math.Clamp(GetCsiParam(body, 0, 1) - 1, 0, _columns - 1);
                 break;
 
             case 'H': // CUP
             case 'f': // HVP
                 _pendingWrap = false;
-                var targetRow = GetParam(0, 1) - 1;
-                var targetCol = GetParam(1, 1) - 1;
+                var targetRow = GetCsiParam(body, 0, 1) - 1;
+                var targetCol = GetCsiParam(body, 1, 1) - 1;
                 if (_originMode)
                 {
                     _cursorRow = Math.Clamp(_scrollTop + targetRow, _scrollTop, _scrollBottom);
@@ -1054,46 +1068,46 @@ public sealed class TerminalBuffer
 
             case 'J': // ED
                 _pendingWrap = false;
-                EraseInDisplay(GetParam(0, 0));
+                EraseInDisplay(GetCsiParam(body, 0, 0));
                 break;
 
             case 'K': // EL
                 _pendingWrap = false;
-                EraseInLine(GetParam(0, 0));
+                EraseInLine(GetCsiParam(body, 0, 0));
                 break;
 
             case 'L': // IL
                 _pendingWrap = false;
-                InsertLines(Math.Max(1, GetParam(0, 1)));
+                InsertLines(Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'M': // DL
                 _pendingWrap = false;
-                DeleteLines(Math.Max(1, GetParam(0, 1)));
+                DeleteLines(Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'P': // DCH
                 _pendingWrap = false;
-                DeleteCharacters(Math.Max(1, GetParam(0, 1)));
+                DeleteCharacters(Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'S': // SU
                 _pendingWrap = false;
-                ScrollUpRegion(_scrollTop, _scrollBottom, Math.Max(1, GetParam(0, 1)));
+                ScrollUpRegion(_scrollTop, _scrollBottom, Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'T': // SD
                 _pendingWrap = false;
-                ScrollDownRegion(_scrollTop, _scrollBottom, Math.Max(1, GetParam(0, 1)));
+                ScrollDownRegion(_scrollTop, _scrollBottom, Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'X': // ECH
                 _pendingWrap = false;
-                EraseCharacters(Math.Max(1, GetParam(0, 1)));
+                EraseCharacters(Math.Max(1, GetCsiParam(body, 0, 1)));
                 break;
 
             case 'b': // REP
-                var repeatCount = Math.Min(Math.Max(1, GetParam(0, 1)), _columns * _rows);
+                var repeatCount = Math.Min(Math.Max(1, GetCsiParam(body, 0, 1)), _columns * _rows);
                 for (var i = 0; i < repeatCount; i++)
                 {
                     WritePrintableGlyph(_lastGraphicCodePoint);
@@ -1101,7 +1115,7 @@ public sealed class TerminalBuffer
                 break;
 
             case 'c': // Primary DA
-                if (GetParam(0, 0) == 0)
+                if (GetCsiParam(body, 0, 0) == 0)
                 {
                     responses ??= [];
                     responses.Add("\x1b[?62;1;2;6;22c");
@@ -1110,14 +1124,14 @@ public sealed class TerminalBuffer
 
             case 'd': // VPA
                 _pendingWrap = false;
-                var vRow = GetParam(0, 1) - 1;
+                var vRow = GetCsiParam(body, 0, 1) - 1;
                 _cursorRow = _originMode
                     ? Math.Clamp(_scrollTop + vRow, _scrollTop, _scrollBottom)
                     : Math.Clamp(vRow, 0, _rows - 1);
                 break;
 
             case 'n': // DSR
-                var dsrCode = GetParam(0, 0);
+                var dsrCode = GetCsiParam(body, 0, 0);
                 if (dsrCode == 5)
                 {
                     responses ??= [];
@@ -1133,8 +1147,8 @@ public sealed class TerminalBuffer
 
             case 'r': // DECSTBM
                 _pendingWrap = false;
-                var top = Math.Clamp(GetParam(0, 1) - 1, 0, _rows - 1);
-                var bottom = Math.Clamp(GetParam(1, _rows) - 1, 0, _rows - 1);
+                var top = Math.Clamp(GetCsiParam(body, 0, 1) - 1, 0, _rows - 1);
+                var bottom = Math.Clamp(GetCsiParam(body, 1, _rows) - 1, 0, _rows - 1);
                 if (top < bottom)
                 {
                     _scrollTop = top;
@@ -1150,7 +1164,7 @@ public sealed class TerminalBuffer
                 break;
 
             case 's': // SCOSC
-                if (parts.Length == 0)
+                if (body.IsEmpty)
                 {
                     SaveCursor();
                 }
@@ -1160,6 +1174,62 @@ public sealed class TerminalBuffer
                 RestoreCursor();
                 break;
         }
+    }
+
+    private static int GetCsiParam(ReadOnlySpan<char> body, int targetIndex, int defaultVal)
+    {
+        if (body.IsEmpty)
+        {
+            return defaultVal;
+        }
+
+        var idx = 0;
+        var pos = 0;
+        while (pos <= body.Length)
+        {
+            var semi = body[pos..].IndexOf(';');
+            var part = semi < 0 ? body[pos..] : body.Slice(pos, semi);
+            if (idx == targetIndex)
+            {
+                if (part.IsEmpty)
+                {
+                    return defaultVal;
+                }
+
+                var colonIdx = part.IndexOf(':');
+                var token = colonIdx >= 0 ? part[..colonIdx] : part;
+                return int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var v)
+                    ? v
+                    : defaultVal;
+            }
+
+            if (semi < 0)
+            {
+                break;
+            }
+
+            idx++;
+            pos += semi + 1;
+        }
+
+        return defaultVal;
+    }
+
+    private static ReadOnlySpan<char> ReadNextToken(ref ReadOnlySpan<char> remaining, char separator, out bool hasMore)
+    {
+        var idx = remaining.IndexOf(separator);
+        if (idx >= 0)
+        {
+            var token = remaining[..idx];
+            remaining = remaining[(idx + 1)..];
+            hasMore = true;
+            return token;
+        }
+
+        var last = remaining;
+        remaining = default;
+        hasMore = false;
+        return last;
     }
 
     private void SetPrivateMode(int mode, bool enable)
@@ -1311,23 +1381,25 @@ public sealed class TerminalBuffer
         }
     }
 
-    private void ApplySgr(string body)
+    private void ApplySgr(ReadOnlySpan<char> body)
     {
-        if (string.IsNullOrEmpty(body))
+        if (body.IsEmpty)
         {
             _currentAttr = CellAttributes.Default;
             return;
         }
 
-        var tokens = body.Split(';');
         var fg = _currentAttr.Foreground;
         var bg = _currentAttr.Background;
         var style = _currentAttr.Style;
 
-        for (var i = 0; i < tokens.Length; i++)
+        var remaining = body;
+        var hasMore = true;
+
+        while (hasMore)
         {
-            var token = tokens[i];
-            if (token.Length == 0)
+            var token = ReadNextToken(ref remaining, ';', out hasMore);
+            if (token.IsEmpty)
             {
                 fg = TerminalColorSpec.Default;
                 bg = TerminalColorSpec.Default;
@@ -1427,7 +1499,7 @@ public sealed class TerminalBuffer
                 case 38:
                 case 48:
                 case 58:
-                    if (TryParseSemicolonExtendedColor(tokens, ref i, out var extColor))
+                    if (hasMore && TryParseSemicolonExtendedColor(ref remaining, ref hasMore, out var extColor))
                     {
                         if (code == 38)
                         {
@@ -1447,20 +1519,42 @@ public sealed class TerminalBuffer
     }
 
     private static void ApplyColonSgrToken(
-        string token,
+        ReadOnlySpan<char> token,
         ref TerminalColorSpec fg,
         ref TerminalColorSpec bg,
         ref CellStyleFlags style)
     {
-        var sub = token.Split(':');
-        if (!int.TryParse(sub[0], NumberStyles.None, CultureInfo.InvariantCulture, out var head))
+        Span<int> sub = stackalloc int[8];
+        var subCount = 0;
+        var rem = token;
+        var hasMore = true;
+
+        while (hasMore && subCount < sub.Length)
+        {
+            var part = ReadNextToken(ref rem, ':', out hasMore);
+            if (int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedVal))
+            {
+                sub[subCount++] = parsedVal;
+            }
+            else if (subCount == 0)
+            {
+                return;
+            }
+            else
+            {
+                sub[subCount++] = -1;
+            }
+        }
+
+        if (subCount == 0)
         {
             return;
         }
 
+        var head = sub[0];
         if (head == 4)
         {
-            var ulKind = sub.Length > 1 && int.TryParse(sub[1], NumberStyles.None, CultureInfo.InvariantCulture, out var u) ? u : 1;
+            var ulKind = subCount > 1 && sub[1] >= 0 ? sub[1] : 1;
             if (ulKind == 0)
             {
                 style &= ~CellStyleFlags.Underline;
@@ -1472,31 +1566,27 @@ public sealed class TerminalBuffer
             return;
         }
 
-        if (head is 38 or 48 or 58 && sub.Length >= 3)
+        if (head is 38 or 48 or 58 && subCount >= 3 && sub[1] >= 0)
         {
-            if (!int.TryParse(sub[1], NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
-            {
-                return;
-            }
-
+            var mode = sub[1];
             TerminalColorSpec? parsed = null;
-            if (mode == 5 && int.TryParse(sub[2], NumberStyles.None, CultureInfo.InvariantCulture, out var idx))
+            if (mode == 5 && sub[2] >= 0)
             {
-                parsed = TerminalColorSpec.FromIndexed(idx);
+                parsed = TerminalColorSpec.FromIndexed(sub[2]);
             }
             else if (mode == 2)
             {
                 // Supports both ITU-T 38:2:CS:R:G:B (6+ parts) and 38:2:R:G:B (5 parts)
-                var rgbOffset = sub.Length >= 6 ? 3 : 2;
-                if (sub.Length >= rgbOffset + 3
-                    && int.TryParse(sub[rgbOffset], NumberStyles.None, CultureInfo.InvariantCulture, out var r)
-                    && int.TryParse(sub[rgbOffset + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var g)
-                    && int.TryParse(sub[rgbOffset + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var b))
+                var rgbOffset = subCount >= 6 ? 3 : 2;
+                if (subCount >= rgbOffset + 3 &&
+                    sub[rgbOffset] >= 0 &&
+                    sub[rgbOffset + 1] >= 0 &&
+                    sub[rgbOffset + 2] >= 0)
                 {
                     parsed = TerminalColorSpec.FromRgb(
-                        (byte)Math.Clamp(r, 0, 255),
-                        (byte)Math.Clamp(g, 0, 255),
-                        (byte)Math.Clamp(b, 0, 255));
+                        (byte)Math.Clamp(sub[rgbOffset], 0, 255),
+                        (byte)Math.Clamp(sub[rgbOffset + 1], 0, 255),
+                        (byte)Math.Clamp(sub[rgbOffset + 2], 0, 255));
                 }
             }
 
@@ -1514,35 +1604,52 @@ public sealed class TerminalBuffer
         }
     }
 
-    private static bool TryParseSemicolonExtendedColor(string[] tokens, ref int index, out TerminalColorSpec color)
+    private static bool TryParseSemicolonExtendedColor(
+        ref ReadOnlySpan<char> remaining,
+        ref bool hasMore,
+        out TerminalColorSpec color)
     {
         color = TerminalColorSpec.Default;
-        if (index + 1 >= tokens.Length)
+        var scanRem = remaining;
+        var scanMore = hasMore;
+
+        if (!scanMore)
         {
             return false;
         }
 
-        if (!int.TryParse(tokens[index + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
+        var modeToken = ReadNextToken(ref scanRem, ';', out scanMore);
+        if (!int.TryParse(modeToken, NumberStyles.None, CultureInfo.InvariantCulture, out var mode))
         {
             return false;
         }
 
-        if (mode == 5 && index + 2 < tokens.Length)
+        if (mode == 5 && scanMore)
         {
-            if (int.TryParse(tokens[index + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var paletteIdx))
+            var idxToken = ReadNextToken(ref scanRem, ';', out scanMore);
+            if (int.TryParse(idxToken, NumberStyles.None, CultureInfo.InvariantCulture, out var paletteIdx))
             {
                 color = TerminalColorSpec.FromIndexed(paletteIdx);
             }
-            index += 2;
+            remaining = scanRem;
+            hasMore = scanMore;
             return true;
         }
 
-        if (mode == 2 && index + 4 < tokens.Length)
+        if (mode == 2 && scanMore)
         {
-            var okR = int.TryParse(tokens[index + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var r);
-            var okG = int.TryParse(tokens[index + 3], NumberStyles.None, CultureInfo.InvariantCulture, out var g);
-            var okB = int.TryParse(tokens[index + 4], NumberStyles.None, CultureInfo.InvariantCulture, out var b);
-            index += 4;
+            var rTok = ReadNextToken(ref scanRem, ';', out scanMore);
+            if (!scanMore) return false;
+            var gTok = ReadNextToken(ref scanRem, ';', out scanMore);
+            if (!scanMore) return false;
+            var bTok = ReadNextToken(ref scanRem, ';', out scanMore);
+
+            remaining = scanRem;
+            hasMore = scanMore;
+
+            var okR = int.TryParse(rTok, NumberStyles.None, CultureInfo.InvariantCulture, out var r);
+            var okG = int.TryParse(gTok, NumberStyles.None, CultureInfo.InvariantCulture, out var g);
+            var okB = int.TryParse(bTok, NumberStyles.None, CultureInfo.InvariantCulture, out var b);
             if (okR && okG && okB)
             {
                 color = TerminalColorSpec.FromRgb(
@@ -1585,12 +1692,29 @@ public sealed class TerminalBuffer
         var grid = ActiveScreen;
         var span = bottom - top + 1;
         var shift = Math.Clamp(count, 1, span);
+        var blank = TerminalCell.CreateBlank(_currentAttr);
+        var recycledCount = 0;
 
         if (!_inAltScreen && top == 0)
         {
             for (var i = 0; i < shift; i++)
             {
-                PushScrollbackRow(grid[i]);
+                var evicted = PushScrollbackRowOwned(grid[i]);
+                if (evicted is not null && evicted.Length == _columns && recycledCount < _recycledRowScratch.Length)
+                {
+                    _recycledRowScratch[recycledCount++] = evicted;
+                }
+            }
+        }
+        else
+        {
+            for (var i = 0; i < shift && recycledCount < _recycledRowScratch.Length; i++)
+            {
+                var discarded = grid[top + i];
+                if (discarded.Length == _columns)
+                {
+                    _recycledRowScratch[recycledCount++] = discarded;
+                }
             }
         }
 
@@ -1601,7 +1725,17 @@ public sealed class TerminalBuffer
 
         for (var r = bottom - shift + 1; r <= bottom; r++)
         {
-            grid[r] = AllocateBlankRow(_columns, _currentAttr);
+            if (recycledCount > 0)
+            {
+                var reused = _recycledRowScratch[--recycledCount]!;
+                _recycledRowScratch[recycledCount] = null;
+                Array.Fill(reused, blank);
+                grid[r] = reused;
+            }
+            else
+            {
+                grid[r] = AllocateBlankRow(_columns, _currentAttr);
+            }
         }
     }
 
@@ -1610,6 +1744,17 @@ public sealed class TerminalBuffer
         var grid = ActiveScreen;
         var span = bottom - top + 1;
         var shift = Math.Clamp(count, 1, span);
+        var blank = TerminalCell.CreateBlank(_currentAttr);
+        var recycledCount = 0;
+
+        for (var i = 0; i < shift && recycledCount < _recycledRowScratch.Length; i++)
+        {
+            var discarded = grid[bottom - i];
+            if (discarded.Length == _columns)
+            {
+                _recycledRowScratch[recycledCount++] = discarded;
+            }
+        }
 
         for (var r = bottom; r >= top + shift; r--)
         {
@@ -1618,20 +1763,76 @@ public sealed class TerminalBuffer
 
         for (var r = top; r < top + shift; r++)
         {
-            grid[r] = AllocateBlankRow(_columns, _currentAttr);
+            if (recycledCount > 0)
+            {
+                var reused = _recycledRowScratch[--recycledCount]!;
+                _recycledRowScratch[recycledCount] = null;
+                Array.Fill(reused, blank);
+                grid[r] = reused;
+            }
+            else
+            {
+                grid[r] = AllocateBlankRow(_columns, _currentAttr);
+            }
         }
     }
 
-    private void PushScrollbackRow(TerminalCell[] row)
+    private TerminalCell[] GetScrollbackRow(int logicalIndex)
     {
-        if (_scrollback.Count >= MaxScrollbackLines)
+        var physicalIndex = (_scrollbackHead + logicalIndex) % MaxScrollbackLines;
+        return _scrollbackRing[physicalIndex]!;
+    }
+
+    private TerminalCell[]? PushScrollbackRowOwned(TerminalCell[] ownedRow)
+    {
+        if (_scrollbackCount < MaxScrollbackLines)
         {
-            _scrollback.RemoveAt(0);
+            var writeIdx = (_scrollbackHead + _scrollbackCount) % MaxScrollbackLines;
+            _scrollbackRing[writeIdx] = ownedRow;
+            _scrollbackCount++;
+            return null;
         }
 
+        var evicted = _scrollbackRing[_scrollbackHead];
+        _scrollbackRing[_scrollbackHead] = ownedRow;
+        _scrollbackHead = (_scrollbackHead + 1) % MaxScrollbackLines;
+        return evicted;
+    }
+
+    private void PushScrollbackRowCopy(TerminalCell[] row)
+    {
         var copy = new TerminalCell[row.Length];
         Array.Copy(row, copy, row.Length);
-        _scrollback.Add(copy);
+        PushScrollbackRowOwned(copy);
+    }
+
+    private void PopRecentScrollbackRows(int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        var toRemove = Math.Min(count, _scrollbackCount);
+        var newCount = _scrollbackCount - toRemove;
+        for (var i = newCount; i < _scrollbackCount; i++)
+        {
+            var physicalIdx = (_scrollbackHead + i) % MaxScrollbackLines;
+            _scrollbackRing[physicalIdx] = null;
+        }
+
+        _scrollbackCount = newCount;
+        if (newCount == 0)
+        {
+            _scrollbackHead = 0;
+        }
+    }
+
+    private void ClearScrollback()
+    {
+        Array.Clear(_scrollbackRing);
+        _scrollbackHead = 0;
+        _scrollbackCount = 0;
     }
 
     private void EraseInDisplay(int mode)
@@ -1665,7 +1866,7 @@ public sealed class TerminalBuffer
                 ClearGrid(grid, _currentAttr);
                 if (!_inAltScreen)
                 {
-                    _scrollback.Clear();
+                    ClearScrollback();
                 }
                 break;
         }
@@ -1759,7 +1960,7 @@ public sealed class TerminalBuffer
                 var overflow = _cursorRow - newRows + 1;
                 for (var r = 0; r < overflow && r < oldRows; r++)
                 {
-                    PushScrollbackRow(oldGrid[r]);
+                    PushScrollbackRowCopy(oldGrid[r]);
                 }
 
                 var copyCount = Math.Min(newRows, oldRows - overflow);
@@ -1773,16 +1974,16 @@ public sealed class TerminalBuffer
             }
 
             // Pull lines back from scrollback if growing vertically
-            if (newRows > oldRows && _scrollback.Count > 0)
+            if (newRows > oldRows && _scrollbackCount > 0)
             {
-                var pullCount = Math.Min(newRows - oldRows, _scrollback.Count);
-                var startIdx = _scrollback.Count - pullCount;
+                var pullCount = Math.Min(newRows - oldRows, _scrollbackCount);
+                var startIdx = _scrollbackCount - pullCount;
                 for (var r = 0; r < pullCount; r++)
                 {
-                    var histRow = _scrollback[startIdx + r];
+                    var histRow = GetScrollbackRow(startIdx + r);
                     CopyRowInto(histRow, newGrid[r], histRow.Length, newCols);
                 }
-                _scrollback.RemoveRange(startIdx, pullCount);
+                PopRecentScrollbackRows(pullCount);
 
                 for (var r = 0; r < oldRows; r++)
                 {

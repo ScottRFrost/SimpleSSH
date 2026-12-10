@@ -451,6 +451,9 @@ public static class SftpTransferService
         }
     }
 
+    private static readonly string[] CompactSizeUnits = ["KB", "MB", "GB", "TB", "PB"];
+    private static readonly string[] StandardSizeUnits = ["KB", "MB", "GB", "TB"];
+
     private static string FormatByteSize(ulong bytes)
     {
         if (bytes < 1024UL)
@@ -459,15 +462,14 @@ public static class SftpTransferService
         }
 
         double value = bytes;
-        string[] units = ["KB", "MB", "GB", "TB"];
         var idx = -1;
-        while (value >= 1024.0 && idx < units.Length - 1)
+        while (value >= 1024.0 && idx < StandardSizeUnits.Length - 1)
         {
             value /= 1024.0;
             idx++;
         }
 
-        return $"{value:0.#} {units[idx]}";
+        return $"{value:0.#} {StandardSizeUnits[idx]}";
     }
 
     public static async Task UploadFileAsync(
@@ -898,15 +900,14 @@ public static class SftpTransferService
         }
 
         double value = bytes;
-        string[] units = ["KB", "MB", "GB", "TB", "PB"];
         var idx = -1;
-        while (value >= 1024.0 && idx < units.Length - 1)
+        while (value >= 1024.0 && idx < CompactSizeUnits.Length - 1)
         {
             value /= 1024.0;
             idx++;
         }
 
-        return $"{value:0.0}{units[idx]}";
+        return $"{value:0.0}{CompactSizeUnits[idx]}";
     }
 
     private static string ValidateEntryName(string newName, bool checkLocalInvalidChars)
@@ -1077,7 +1078,7 @@ public static class SftpTransferService
             return;
         }
 
-        var attrs = client.GetAttributes(remotePath);
+        var attrs = await client.GetAttributesAsync(remotePath, cancellationToken).ConfigureAwait(false);
         if (attrs.IsSymbolicLink)
         {
             await client.DeleteFileAsync(remotePath, cancellationToken).ConfigureAwait(false);

@@ -241,7 +241,7 @@
                                             </StackPanel>
                                         </Grid>
 
-                                        <!-- Row 1: Hostnames / CLI / Status (full card width so long hostnames never sit under buttons) -->
+                                        <!-- Row 1: Hostnames / CLI (full card width so long hostnames never sit under buttons) -->
                                         <WrapPanel Orientation="Horizontal">
                                             <TextBlock Classes="mono-sm"
                                                        Text="{Binding MappingSummary}"
@@ -252,10 +252,6 @@
                                                        Text="{Binding CliEquivalent}"
                                                        Foreground="{DynamicResource OnSurfaceVariantBrush}"
                                                        TextWrapping="Wrap"
-                                                       Margin="0,0,14,2" />
-                                            <TextBlock Classes="mono-sm"
-                                                       Text="{Binding StatusText, StringFormat='[{0}]'}"
-                                                       Foreground="{Binding StatusColor, Converter={StaticResource HexBrushConverter}}"
                                                        Margin="0,0,0,2" />
                                         </WrapPanel>
                                     </StackPanel>

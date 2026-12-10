@@ -153,8 +153,12 @@
                                         </StackPanel>
 
                                         <TextBlock FontSize="11"
+                                                   LineHeight="15"
+                                                   MinHeight="30"
                                                    Text="{Binding Theme.Description}"
                                                    Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   TextWrapping="Wrap"
+                                                   MaxLines="2"
                                                    TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </Border>
@@ -221,7 +225,7 @@
 
                     <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">
-                            <TextBlock Text="Encryption Password (optional — set or change on Save)" FontSize="12" FontWeight="Medium" />
+                            <TextBlock Text="Encryption Password (optional - set or change on Save)" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding StoragePassword}"
                                      PasswordChar="●"
                                      PlaceholderText="Leave blank to keep existing state" />
@@ -273,7 +277,7 @@
                                         BorderThickness="1"
                                         CornerRadius="6"
                                         Padding="10,8">
-                                    <TextBlock Text="Storage encryption is active — synced remote profile files are AES-256-GCM encrypted."
+                                    <TextBlock Text="Storage encryption is active - synced remote profile files are AES-256-GCM encrypted."
                                                FontSize="11"
                                                TextWrapping="Wrap"
                                                Foreground="{DynamicResource SuccessBrush}" />

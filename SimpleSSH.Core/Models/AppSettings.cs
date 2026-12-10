@@ -40,4 +40,14 @@ public class AppSettings
     public int SegmentedSftpMinFileSizeMb { get; set; } = 10;
 
     public int SegmentedSftpSegmentCount { get; set; } = 5;
+
+    public double? WindowWidth { get; set; }
+
+    public double? WindowHeight { get; set; }
+
+    public int? WindowX { get; set; }
+
+    public int? WindowY { get; set; }
+
+    public bool WindowIsMaximized { get; set; }
 }

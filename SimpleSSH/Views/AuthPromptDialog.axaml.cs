@@ -5,6 +5,9 @@ using SimpleSSH.Core.Models;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Modal desktop prompt dialog for passwords, TOTP codes, key passphrases, and SFTP names.
+/// </summary>
 public partial class AuthPromptDialog : Window
 {
     public AuthPromptDialog()

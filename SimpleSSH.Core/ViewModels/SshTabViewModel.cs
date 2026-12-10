@@ -329,6 +329,9 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
     public partial bool IsSelected { get; set; }
 
     [ObservableProperty]
+    public partial bool IsDragging { get; set; }
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConnecting))]
     [NotifyPropertyChangedFor(nameof(IsConnected))]
     [NotifyPropertyChangedFor(nameof(CanConnect))]

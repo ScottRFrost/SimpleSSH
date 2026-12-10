@@ -6,6 +6,9 @@ using SimpleSSH.Views;
 
 namespace SimpleSSH.Services;
 
+/// <summary>
+/// Prompts the user to export a public key or an optionally password-protected private SSH key.
+/// </summary>
 public sealed class AvaloniaKeyExportPrompter : IKeyExportPrompter
 {
     private Func<string, CancellationToken, Task<KeyExportChoice?>>? _singleViewFallback;

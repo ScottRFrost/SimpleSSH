@@ -332,16 +332,18 @@ public sealed class SshTerminalSession : IDisposable
             return;
         }
 
+        var byteCount = Encoding.UTF8.GetByteCount(text);
+        var rented = ArrayPool<byte>.Shared.Rent(byteCount);
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(text);
+            var encodedLength = Encoding.UTF8.GetBytes(text, rented);
             lock (_writeSync)
             {
                 if (_shellStream is not { } activeStream || _state != SessionState.Connected)
                 {
                     return;
                 }
-                activeStream.Write(bytes, 0, bytes.Length);
+                activeStream.Write(rented, 0, encodedLength);
                 activeStream.Flush();
             }
         }
@@ -351,6 +353,10 @@ public sealed class SshTerminalSession : IDisposable
             _state = SessionState.Error;
             AppendLine($"\n[Input Error] {ex.Message}");
             StateChanged?.Invoke(this, (SessionState.Error, ex.Message));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
         }
     }
 
@@ -371,8 +377,7 @@ public sealed class SshTerminalSession : IDisposable
                 return;
             }
 
-            var decoded = new string(rented, 0, count);
-            _buffer.Append(decoded);
+            _buffer.Append(rented.AsSpan(0, count));
             Interlocked.Increment(ref _noEchoProbeGeneration);
             UpdatePasswordPromptDetection();
             OutputUpdated?.Invoke(this, EventArgs.Empty);

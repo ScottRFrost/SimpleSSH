@@ -3,6 +3,9 @@ using Avalonia;
 
 namespace SimpleSSH.Desktop;
 
+/// <summary>
+/// Cross-platform desktop entry point for SimpleSSH (Windows, macOS, Linux).
+/// </summary>
 internal static class Program
 {
     [STAThread]

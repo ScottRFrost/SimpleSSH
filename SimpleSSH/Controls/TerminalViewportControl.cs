@@ -633,13 +633,22 @@ public sealed class TerminalViewportControl : Control
     {
         try
         {
-            await Task.Delay(waitMs);
+            await Task.Delay(waitMs).ConfigureAwait(false);
             Dispatcher.UIThread.Post(RunFlushCycle, DispatcherPriority.Render);
         }
         catch
         {
             Interlocked.Exchange(ref _redrawQueued, 0);
         }
+    }
+
+    /// <summary>
+    /// Releases owned native Skia fonts, paints, and typeface handles when closing the window.
+    /// </summary>
+    public void DisposeRenderer()
+    {
+        _renderer.MetricsMeasured -= OnMetricsMeasured;
+        _renderer.Dispose();
     }
 
     private void RunFlushCycle()

@@ -6,6 +6,9 @@ using SimpleSSH.Views;
 
 namespace SimpleSSH.Services;
 
+/// <summary>
+/// Prompts the user for optional secrets to include when exporting a connection profile to JSON.
+/// </summary>
 public sealed class AvaloniaConnectionExportPrompter : IConnectionExportPrompter
 {
     private Func<ConnectionExportPromptRequest, CancellationToken, Task<ConnectionExportChoice?>>? _singleViewFallback;

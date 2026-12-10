@@ -7,8 +7,8 @@
              x:DataType="vm:EditProfileViewModel"
              Background="{DynamicResource SurfaceBrush}">
 
-    <ScrollViewer>
-        <StackPanel MaxWidth="920"
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel MaxWidth="1680"
                     HorizontalAlignment="Stretch"
                     Margin="28,24"
                     Spacing="20">
@@ -37,18 +37,19 @@
                                 Content="Delete Profile"
                                 IsVisible="{Binding IsExistingProfile}"
                                 Command="{Binding DeleteCommand}"
-                                Margin="0,0,8,0" />
+                                Margin="0,0,8,4" />
                         <Button Classes="pill"
                                 Content="Export"
                                 ToolTip.Tip="Export connection details to a JSON file"
                                 Command="{Binding ExportCommand}"
-                                Margin="0,0,8,0" />
+                                Margin="0,0,8,4" />
                         <Button Content="Save Profile"
                                 Command="{Binding SaveCommand}"
-                                Margin="0,0,8,0" />
+                                Margin="0,0,8,4" />
                         <Button Classes="accent"
                                 Content="Save &amp; Connect"
-                                Command="{Binding SaveAndConnectCommand}" />
+                                Command="{Binding SaveAndConnectCommand}"
+                                Margin="0,0,0,4" />
                     </WrapPanel>
                 </Grid>
             </Border>
@@ -78,7 +79,13 @@
                            FontSize="12" />
             </Border>
 
-            <!-- 1. General & Endpoint -->
+            <!-- Responsive Multi-Column Masonry Profile Cards -->
+            <controls:MasonryPanel MinColumnWidth="440"
+                                   MaxColumns="3"
+                                   ColumnSpacing="18"
+                                   RowSpacing="18">
+
+            <!-- Card 1: General & Endpoint -->
             <Border Classes="fluent-card">
                 <StackPanel Spacing="14">
                     <TextBlock Classes="label-sm" Text="GENERAL &amp; ENDPOINT" />
@@ -177,7 +184,7 @@
                     </Grid>
 
                     <StackPanel Spacing="6" IsVisible="{Binding UseTotp}">
-                        <TextBlock Text="TOTP Seed / Secret (optional — Base32 or otpauth:// URI)" FontSize="12" FontWeight="Medium" />
+                        <TextBlock Text="TOTP Seed / Secret (optional - Base32 or otpauth:// URI)" FontSize="12" FontWeight="Medium" />
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                             <TextBox Grid.Column="0"
                                      Text="{Binding TotpSecret}"
@@ -204,12 +211,12 @@
                 </StackPanel>
             </Border>
 
-            <!-- 3. Connection & Session Options -->
+            <!-- Card 3: Connection & Session Options -->
             <Border Classes="fluent-card">
                 <StackPanel Spacing="14">
                     <TextBlock Classes="label-sm" Text="CONNECTION &amp; SESSION OPTIONS" />
 
-                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="14">
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="Connect Timeout (s)" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding TimeoutSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
@@ -218,22 +225,25 @@
                             <TextBlock Text="Channel Close Timeout (s)" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding ChannelCloseTimeoutSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Spacing="6">
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="Keep-Alive Interval (s)" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding KeepAliveIntervalSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
-                    </Grid>
-
-                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="14">
-                        <StackPanel Grid.Column="0" Spacing="6">
+                        <StackPanel Grid.Column="1" Spacing="6">
                             <TextBlock Text="Retry Attempts" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding RetryAttempts}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Spacing="6">
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="Max Concurrent Sessions" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding MaxSessions}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Spacing="6">
+                        <StackPanel Grid.Column="1" Spacing="6">
                             <TextBlock Text="Text Encoding" FontSize="12" FontWeight="Medium" />
                             <ComboBox ItemsSource="{Binding EncodingOptions}" SelectedItem="{Binding EncodingName}" />
                         </StackPanel>
@@ -241,23 +251,24 @@
                 </StackPanel>
             </Border>
 
-            <!-- 4. Proxy Configuration -->
+            <!-- Card 4: Proxy Configuration -->
             <Border Classes="fluent-card">
                 <StackPanel Spacing="14">
                     <TextBlock Classes="label-sm" Text="PROXY CONFIGURATION" />
 
-                    <Grid ColumnDefinitions="200,*,110" ColumnSpacing="14">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Proxy Type" FontSize="12" FontWeight="Medium" />
+                        <ComboBox ItemsSource="{Binding ProxyTypeOptions}" SelectedItem="{Binding ProxyType}" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,110" ColumnSpacing="14" IsVisible="{Binding IsProxyEnabled}">
                         <StackPanel Grid.Column="0" Spacing="6">
-                            <TextBlock Text="Proxy Type" FontSize="12" FontWeight="Medium" />
-                            <ComboBox ItemsSource="{Binding ProxyTypeOptions}" SelectedItem="{Binding ProxyType}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Spacing="6" IsVisible="{Binding IsProxyEnabled}">
                             <TextBlock Text="Proxy Host" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding ProxyHost}"
                                      FontFamily="{StaticResource MonoFontFamily}"
                                      PlaceholderText="proxy.corp.local" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Spacing="6" IsVisible="{Binding IsProxyEnabled}">
+                        <StackPanel Grid.Column="1" Spacing="6">
                             <TextBlock Text="Proxy Port" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding ProxyPort}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
@@ -276,27 +287,34 @@
                 </StackPanel>
             </Border>
 
-            <!-- 5. ShellStream / PTY Options -->
+            <!-- Card 5: ShellStream / PTY Options -->
             <Border Classes="fluent-card">
                 <StackPanel Spacing="14">
                     <TextBlock Classes="label-sm" Text="TERMINAL / SHELLSTREAM PTY" />
 
-                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="14">
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="TERM Environment Name" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding TerminalName}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock Text="Stream Buffer Size (bytes)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding ShellBufferSize}" FontFamily="{StaticResource MonoFontFamily}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                        <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="Columns" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding Columns}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Spacing="6">
+                        <StackPanel Grid.Column="1" Spacing="6">
                             <TextBlock Text="Rows" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding Rows}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="14">
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="Terminal Width (px)" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding TerminalWidthPixels}" FontFamily="{StaticResource MonoFontFamily}" />
@@ -305,67 +323,63 @@
                             <TextBlock Text="Terminal Height (px)" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding TerminalHeightPixels}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Spacing="6">
-                            <TextBlock Text="Stream Buffer Size (bytes)" FontSize="12" FontWeight="Medium" />
-                            <TextBox Text="{Binding ShellBufferSize}" FontFamily="{StaticResource MonoFontFamily}" />
-                        </StackPanel>
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- 6. Algorithms & Host Key Security -->
+            <!-- Card 6: Ciphers & Key Exchange -->
             <Border Classes="fluent-card">
                 <StackPanel Spacing="14">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                         <StackPanel Grid.Column="0" Spacing="2">
-                            <TextBlock Classes="label-sm" Text="ALGORITHMS &amp; HOST KEY VERIFICATION" />
+                            <TextBlock Classes="label-sm" Text="CIPHERS &amp; KEY EXCHANGE" />
                             <TextBlock Classes="body-sm"
-                                       Text="Checked algorithms are negotiated in top-to-bottom priority order. Drag rows or use ▲ / ▼ to reorder."
+                                       Text="Checked algorithms negotiate top-to-bottom. Drag rows or use ▲ / ▼ to reorder."
                                        TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1"
                                 Classes="pill"
-                                Content="Reset Algorithms to Defaults"
+                                Content="Reset Defaults"
                                 Command="{Binding ResetAlgorithmsCommand}"
                                 VerticalAlignment="Center" />
                     </Grid>
 
-                    <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-                        <controls:ReorderableChecklistControl Grid.Column="0"
-                                                              Title="Encryption Ciphers"
-                                                              ItemsSource="{Binding EncryptionItems}" />
-                        <controls:ReorderableChecklistControl Grid.Column="1"
-                                                              Title="Key Exchange (KEX)"
-                                                              ItemsSource="{Binding KeyExchangeItems}" />
-                    </Grid>
+                    <controls:ReorderableChecklistControl Title="Encryption Ciphers"
+                                                          ItemsSource="{Binding EncryptionItems}" />
+                    <controls:ReorderableChecklistControl Title="Key Exchange (KEX)"
+                                                          ItemsSource="{Binding KeyExchangeItems}" />
+                </StackPanel>
+            </Border>
 
-                    <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-                        <controls:ReorderableChecklistControl Grid.Column="0"
-                                                              Title="Host Key Algorithms"
-                                                              ItemsSource="{Binding HostKeyItems}" />
-                        <controls:ReorderableChecklistControl Grid.Column="1"
-                                                              Title="HMAC Algorithms"
-                                                              ItemsSource="{Binding HmacItems}" />
-                    </Grid>
+            <!-- Card 7: Host Keys, HMAC & Host Key Verification -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="14">
+                    <TextBlock Classes="label-sm" Text="HOST KEYS, HMAC &amp; VERIFICATION" />
+
+                    <controls:ReorderableChecklistControl Title="Host Key Algorithms"
+                                                          ItemsSource="{Binding HostKeyItems}" />
+                    <controls:ReorderableChecklistControl Title="HMAC Algorithms"
+                                                          ItemsSource="{Binding HmacItems}" />
 
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Grid.Column="0" Text="Prefer Zlib Compression when supported" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="0" Text="Prefer Zlib Compression when supported" VerticalAlignment="Center" TextWrapping="Wrap" />
                         <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableCompression}" OnContent="" OffContent="" />
                     </Grid>
 
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Grid.Column="0" Text="Trust All Host Keys Automatically" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="0" Text="Trust All Host Keys Automatically" VerticalAlignment="Center" TextWrapping="Wrap" />
                         <ToggleSwitch Grid.Column="1" IsChecked="{Binding TrustAllHostKeys}" OnContent="" OffContent="" />
                     </Grid>
 
                     <StackPanel Spacing="6">
-                        <TextBlock Text="Expected Host Key SHA-256 Fingerprint (enforced when Trust All is off)" FontSize="12" FontWeight="Medium" />
+                        <TextBlock Text="Expected Host Key SHA-256 Fingerprint (enforced when Trust All is off)" FontSize="12" FontWeight="Medium" TextWrapping="Wrap" />
                         <TextBox Text="{Binding ExpectedHostKeyFingerprint}"
                                  FontFamily="{StaticResource MonoFontFamily}"
                                  PlaceholderText="SHA256:..." />
                     </StackPanel>
                 </StackPanel>
             </Border>
+            </controls:MasonryPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

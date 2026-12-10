@@ -4,6 +4,9 @@ using Avalonia.Interactivity;
 
 namespace SimpleSSH.Views;
 
+/// <summary>
+/// Modal desktop confirmation dialog used before destructive actions.
+/// </summary>
 public partial class ConfirmDialog : Window
 {
     public ConfirmDialog()

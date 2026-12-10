@@ -78,7 +78,7 @@ public sealed class ProfileSyncService
                 $"Uploaded initial profiles vault to {hostProfile.Name}:{resolvedRemotePath}");
         }
 
-        var remoteAttrs = client.GetAttributes(resolvedRemotePath);
+        var remoteAttrs = await client.GetAttributesAsync(resolvedRemotePath, cancellationToken).ConfigureAwait(false);
         var remoteMtimeUtc = DateTime.SpecifyKind(remoteAttrs.LastWriteTimeUtc, DateTimeKind.Utc);
 
         byte[] remoteBytes;
@@ -165,7 +165,7 @@ public sealed class ProfileSyncService
 
         try
         {
-            var attrs = client.GetAttributes(resolvedRemotePath);
+            var attrs = await client.GetAttributesAsync(resolvedRemotePath, cancellationToken).ConfigureAwait(false);
             var remoteUtc = DateTime.SpecifyKind(attrs.LastWriteTimeUtc, DateTimeKind.Utc);
             File.SetLastWriteTimeUtc(localPath, remoteUtc);
         }

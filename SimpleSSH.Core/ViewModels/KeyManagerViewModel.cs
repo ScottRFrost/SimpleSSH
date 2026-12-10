@@ -50,7 +50,7 @@ public partial class KeyManagerViewModel : ObservableObject
 
     public string[] KeyTypeOptions { get; } =
     [
-        "ML-DSA-44 + Ed25519 (PQ Default)",
+        "ML-DSA-44 + Ed25519 (PQ)",
         "Ed25519",
         "RSA 4096-bit",
         "RSA 2048-bit",

@@ -232,8 +232,8 @@ public partial class SettingsViewModel : ObservableObject
         IsStorageLocked = _profileStorageService.IsLocked;
         EncryptionStatusText = (IsStorageEncrypted, IsStorageLocked) switch
         {
-            (true, true) => "Encrypted (AES-256-GCM / PBKDF2-SHA512) — Locked",
-            (true, false) => "Encrypted (AES-256-GCM / PBKDF2-SHA512) — Unlocked",
+            (true, true) => "Encrypted (AES-256-GCM / PBKDF2-SHA512) - Locked",
+            (true, false) => "Encrypted (AES-256-GCM / PBKDF2-SHA512) - Unlocked",
             _ => "Unencrypted JSON (set a password below to encrypt)"
         };
 
@@ -395,7 +395,12 @@ public partial class SettingsViewModel : ObservableObject
                 MinimizeToTray = IsTraySupported && MinimizeToTray,
                 SegmentedSftpDownloadsEnabled = SegmentedSftpDownloadsEnabled,
                 SegmentedSftpMinFileSizeMb = Math.Clamp(SegmentedSftpMinFileSizeMb, 1, 102400),
-                SegmentedSftpSegmentCount = Math.Clamp(SegmentedSftpSegmentCount, 2, 16)
+                SegmentedSftpSegmentCount = Math.Clamp(SegmentedSftpSegmentCount, 2, 16),
+                WindowWidth = previousSettings.WindowWidth,
+                WindowHeight = previousSettings.WindowHeight,
+                WindowX = previousSettings.WindowX,
+                WindowY = previousSettings.WindowY,
+                WindowIsMaximized = previousSettings.WindowIsMaximized
             };
 
             await _appSettingsService.SaveAsync(updated);
