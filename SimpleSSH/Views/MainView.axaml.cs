@@ -23,6 +23,8 @@ public partial class MainView : UserControl
     private TaskCompletionSource<string?>? _overlayAuthTcs;
     private TaskCompletionSource<KeyExportChoice?>? _overlayExportTcs;
     private TaskCompletionSource<ConnectionExportChoice?>? _overlayConnExportTcs;
+    private TaskCompletionSource<ProfileSyncReviewResponse?>? _overlaySyncReviewTcs;
+    private Dictionary<Guid, ProfileSyncDecision>? _overlaySyncDecisions;
     private TaskCompletionSource<bool>? _overlayConfirmTcs;
     private bool _wasNarrowLayout;
     private SshTabViewModel? _draggedTab;
@@ -60,6 +62,7 @@ public partial class MainView : UserControl
             root.AuthPromptService.RegisterSingleViewFallback(ShowOverlayAuthPromptAsync);
             root.KeyExportPrompter.RegisterSingleViewFallback(ShowOverlayKeyExportAsync);
             root.ConnectionExportPrompter.RegisterSingleViewFallback(ShowOverlayConnectionExportAsync);
+            root.ProfileSyncReviewPrompter.RegisterSingleViewFallback(ShowOverlaySyncReviewAsync);
             root.ConfirmationService.RegisterSingleViewFallback(ShowOverlayConfirmAsync);
             root.MainViewModel.IsSessionSidebarExpanded = false;
         }
@@ -137,6 +140,13 @@ public partial class MainView : UserControl
         {
             e.Handled = true;
             OnOverlayConnExportCancelClicked(sender, e);
+            return;
+        }
+
+        if (SingleViewSyncReviewOverlay.IsVisible)
+        {
+            e.Handled = true;
+            OnOverlaySyncReviewCancelClicked(sender, e);
             return;
         }
 
@@ -378,6 +388,7 @@ public partial class MainView : UserControl
             SingleViewAuthOverlay.IsVisible ||
             SingleViewKeyExportOverlay.IsVisible ||
             SingleViewConnectionExportOverlay.IsVisible ||
+            SingleViewSyncReviewOverlay.IsVisible ||
             SingleViewConfirmOverlay.IsVisible)
         {
             return false;
@@ -939,5 +950,57 @@ public partial class MainView : UserControl
     {
         SingleViewConnectionExportOverlay.IsVisible = false;
         Interlocked.Exchange(ref _overlayConnExportTcs, null)?.TrySetResult(null);
+    }
+
+    private async Task<ProfileSyncReviewResponse?> ShowOverlaySyncReviewAsync(
+        ProfileSyncReviewRequest request,
+        CancellationToken cancellationToken)
+    {
+        var stale = Interlocked.Exchange(ref _overlaySyncReviewTcs, null);
+        stale?.TrySetResult(null);
+
+        var tcs = new TaskCompletionSource<ProfileSyncReviewResponse?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _overlaySyncReviewTcs = tcs;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            OverlaySyncReviewTargetText.Text = $"Target: {request.SyncTargetLabel}";
+            _overlaySyncDecisions = ProfileSyncReviewDialog.PopulateReviewCards(
+                OverlaySyncReviewItemsHost,
+                request,
+                OverlaySyncReviewAutoBanner);
+            SingleViewSyncReviewOverlay.IsVisible = true;
+        });
+
+        using var reg = cancellationToken.Register(() =>
+        {
+            tcs.TrySetResult(null);
+            Dispatcher.UIThread.Post(() => SingleViewSyncReviewOverlay.IsVisible = false);
+        });
+
+        try
+        {
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _overlaySyncReviewTcs, null, tcs);
+            Dispatcher.UIThread.Post(() => SingleViewSyncReviewOverlay.IsVisible = false);
+        }
+    }
+
+    private void OnOverlaySyncReviewConfirmClicked(object? sender, RoutedEventArgs e)
+    {
+        var decisions = _overlaySyncDecisions is not null
+            ? new Dictionary<Guid, ProfileSyncDecision>(_overlaySyncDecisions)
+            : [];
+        SingleViewSyncReviewOverlay.IsVisible = false;
+        Interlocked.Exchange(ref _overlaySyncReviewTcs, null)?.TrySetResult(new ProfileSyncReviewResponse(decisions));
+    }
+
+    private void OnOverlaySyncReviewCancelClicked(object? sender, RoutedEventArgs e)
+    {
+        SingleViewSyncReviewOverlay.IsVisible = false;
+        Interlocked.Exchange(ref _overlaySyncReviewTcs, null)?.TrySetResult(null);
     }
 }

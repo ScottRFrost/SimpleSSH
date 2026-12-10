@@ -22,6 +22,8 @@ public sealed class AppSettingsService
 
     public AppSettings Current { get; private set; }
 
+    public string AppDataDirectory => _appDataDirectory;
+
     public string DefaultProfilesFilePath => Path.Combine(_appDataDirectory, "profiles.json");
 
     public async Task SaveAsync(AppSettings settings)

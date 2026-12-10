@@ -17,6 +17,9 @@ namespace SimpleSSH.Core.Serialization;
 [JsonSerializable(typeof(List<ManagedSshKey>))]
 [JsonSerializable(typeof(ProfileStorageDocument))]
 [JsonSerializable(typeof(ConnectionExportDocument))]
+[JsonSerializable(typeof(ManagedSshKeyBaselineEntry))]
+[JsonSerializable(typeof(List<ManagedSshKeyBaselineEntry>))]
+[JsonSerializable(typeof(ProfileSyncBaselineDocument))]
 public partial class SimpleSshJsonContext : JsonSerializerContext
 {
 }

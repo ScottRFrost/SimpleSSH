@@ -2,8 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Renci.SshNet;
+using SimpleSSH.Core.Abstractions;
 using SimpleSSH.Core.Models;
-using SimpleSSH.Core.Security;
 using SimpleSSH.Core.Serialization;
 
 namespace SimpleSSH.Core.Services;
@@ -15,24 +15,29 @@ public sealed record ProfileSyncResult(
     string Message);
 
 /// <summary>
-/// Synchronizes the local profile/key vault file (<c>profiles.json</c>) with a remote file via SFTP
-/// using 3-way SHA-256 baseline comparison with UTC timestamp tie-breaking.
+/// Synchronizes SSH connection profiles and managed keys with a remote SFTP file using 3-way per-entry merging.
+/// New entries are added automatically in both directions; profile modifications, conflicts, and deletions prompt for user review.
 /// </summary>
 public sealed class ProfileSyncService
 {
     private readonly AppSettingsService _appSettingsService;
     private readonly ProfileStorageService _profileStorageService;
     private readonly SshConnectionManager _connectionManager;
+    private readonly IProfileSyncReviewPrompter? _reviewPrompter;
 
     public ProfileSyncService(
         AppSettingsService appSettingsService,
         ProfileStorageService profileStorageService,
-        SshConnectionManager connectionManager)
+        SshConnectionManager connectionManager,
+        IProfileSyncReviewPrompter? reviewPrompter = null)
     {
         _appSettingsService = appSettingsService;
         _profileStorageService = profileStorageService;
         _connectionManager = connectionManager;
+        _reviewPrompter = reviewPrompter;
     }
+
+    private string BaselineFilePath => Path.Combine(_appSettingsService.AppDataDirectory, "sync-baseline.json");
 
     public async Task<ProfileSyncResult> SyncAsync(
         SshConnectionProfile hostProfile,
@@ -49,7 +54,36 @@ public sealed class ProfileSyncService
             return new ProfileSyncResult(false, false, "Error", "Remote sync file path cannot be empty.");
         }
 
+        if (_profileStorageService.IsLocked)
+        {
+            return new ProfileSyncResult(false, false, "Error", "Unlock encrypted profile storage in Settings before syncing.");
+        }
+
         var localPath = _profileStorageService.CurrentStoragePath;
+        var localExists = File.Exists(localPath);
+        byte[] localBytes = localExists
+            ? await File.ReadAllBytesAsync(localPath, cancellationToken).ConfigureAwait(false)
+            : [];
+
+        ProfileStorageDocument localDoc;
+        if (localBytes.Length > 0)
+        {
+            var localRaw = Encoding.UTF8.GetString(localBytes);
+            var localDecrypted = await _profileStorageService
+                .DecryptRemotePayloadAsync(localRaw, Path.GetFileName(localPath), cancellationToken)
+                .ConfigureAwait(false);
+            if (localDecrypted is null)
+            {
+                return new ProfileSyncResult(false, false, "Canceled", "Sync canceled - local vault passphrase was not provided.");
+            }
+
+            localDoc = ProfileStorageService.ParseStorageDocument(localDecrypted.PlaintextJson);
+        }
+        else
+        {
+            localDoc = new ProfileStorageDocument();
+        }
+
         var cachedPw = _connectionManager.GetCachedSessionPassword(
             SshConnectionManager.BuildKey(hostProfile.Host, hostProfile.Port, hostProfile.Username));
 
@@ -57,12 +91,8 @@ public sealed class ProfileSyncService
             .ConfigureAwait(false);
 
         var resolvedRemotePath = ResolveRemotePath(client, remoteFilePath);
-        var localExists = File.Exists(localPath);
-        var localBytes = localExists
-            ? await File.ReadAllBytesAsync(localPath, cancellationToken).ConfigureAwait(false)
-            : [];
-        var localHash = localBytes.Length > 0 ? ComputeSha256Hex(localBytes) : string.Empty;
-        var localMtimeUtc = localExists ? File.GetLastWriteTimeUtc(localPath) : DateTime.MinValue;
+        var targetLabel = $"{(string.IsNullOrWhiteSpace(hostProfile.Name) ? hostProfile.DisplayEndpoint : hostProfile.Name)}:{resolvedRemotePath}";
+        var syncTargetKey = $"{hostProfile.Id:D}:{resolvedRemotePath}";
 
         var remoteExists = await client.ExistsAsync(resolvedRemotePath, cancellationToken).ConfigureAwait(false);
         if (!remoteExists)
@@ -72,14 +102,13 @@ public sealed class ProfileSyncService
                 return new ProfileSyncResult(false, false, "Error", "Neither local nor remote profile file exists yet.");
             }
 
-            await UploadAndRecordAsync(client, localPath, localBytes, localHash, resolvedRemotePath, cancellationToken)
-                .ConfigureAwait(false);
+            var initialHash = ComputeSha256Hex(localBytes);
+            await UploadRemotePayloadAsync(client, localBytes, resolvedRemotePath, cancellationToken).ConfigureAwait(false);
+            await SaveBaselineAsync(BuildBaselineDocument(localDoc, syncTargetKey), cancellationToken).ConfigureAwait(false);
+            await UpdateSyncBaselineHashAsync(initialHash).ConfigureAwait(false);
             return new ProfileSyncResult(true, false, "Uploaded",
-                $"Uploaded initial profiles vault to {hostProfile.Name}:{resolvedRemotePath}");
+                $"Uploaded initial profiles vault to {targetLabel}");
         }
-
-        var remoteAttrs = await client.GetAttributesAsync(resolvedRemotePath, cancellationToken).ConfigureAwait(false);
-        var remoteMtimeUtc = DateTime.SpecifyKind(remoteAttrs.LastWriteTimeUtc, DateTimeKind.Utc);
 
         byte[] remoteBytes;
         using (var ms = new MemoryStream())
@@ -88,93 +117,143 @@ public sealed class ProfileSyncService
             remoteBytes = ms.ToArray();
         }
 
-        var remoteHash = ComputeSha256Hex(remoteBytes);
-
-        if (!string.IsNullOrEmpty(localHash) && string.Equals(localHash, remoteHash, StringComparison.Ordinal))
+        if (remoteBytes.Length == 0)
         {
-            await UpdateSyncBaselineHashAsync(localHash).ConfigureAwait(false);
-            return new ProfileSyncResult(true, false, "UpToDate",
-                $"Profiles are already in sync with {hostProfile.Name}:{resolvedRemotePath}");
+            return new ProfileSyncResult(false, false, "Error",
+                $"Remote file '{resolvedRemotePath}' is empty.");
         }
 
-        var baseHash = _appSettingsService.Current.ProfileSyncLastHash ?? string.Empty;
-        var localUnchangedSinceLastSync = !string.IsNullOrEmpty(baseHash) &&
-                                          string.Equals(localHash, baseHash, StringComparison.Ordinal);
-        var remoteUnchangedSinceLastSync = !string.IsNullOrEmpty(baseHash) &&
-                                           string.Equals(remoteHash, baseHash, StringComparison.Ordinal);
-
-        bool shouldDownload;
-        if (localBytes.Length == 0 || localUnchangedSinceLastSync)
-        {
-            shouldDownload = true;
-        }
-        else if (remoteUnchangedSinceLastSync)
-        {
-            shouldDownload = false;
-        }
-        else
-        {
-            // Both sides changed or no baseline exists: keep the newer UTC timestamp.
-            shouldDownload = remoteMtimeUtc > localMtimeUtc;
-        }
-
-        if (shouldDownload)
-        {
-            if (!TryValidateSyncPayload(remoteBytes, out var validationError))
-            {
-                return new ProfileSyncResult(false, false, "Error",
-                    $"Remote file '{resolvedRemotePath}' failed validation: {validationError}");
-            }
-
-            var localDir = Path.GetDirectoryName(localPath);
-            if (!string.IsNullOrEmpty(localDir))
-            {
-                Directory.CreateDirectory(localDir);
-            }
-
-            var tempPath = localPath + ".sync.tmp";
-            await File.WriteAllBytesAsync(tempPath, remoteBytes, cancellationToken).ConfigureAwait(false);
-            File.Move(tempPath, localPath, overwrite: true);
-            try { File.SetLastWriteTimeUtc(localPath, remoteMtimeUtc); } catch { }
-
-            await UpdateSyncBaselineHashAsync(remoteHash).ConfigureAwait(false);
-            return new ProfileSyncResult(true, true, "Downloaded",
-                $"Downloaded newer profiles vault from {hostProfile.Name}:{resolvedRemotePath}");
-        }
-
-        await UploadAndRecordAsync(client, localPath, localBytes, localHash, resolvedRemotePath, cancellationToken)
+        var remoteRaw = Encoding.UTF8.GetString(remoteBytes);
+        var remoteDecrypted = await _profileStorageService
+            .DecryptRemotePayloadAsync(remoteRaw, targetLabel, cancellationToken)
             .ConfigureAwait(false);
-        return new ProfileSyncResult(true, false, "Uploaded",
-            $"Uploaded newer local profiles vault to {hostProfile.Name}:{resolvedRemotePath}");
+        if (remoteDecrypted is null)
+        {
+            return new ProfileSyncResult(false, false, "Canceled",
+                "Profile sync canceled - remote encryption password was not provided.");
+        }
+
+        ProfileStorageDocument remoteDoc;
+        try
+        {
+            remoteDoc = ProfileStorageService.ParseStorageDocument(remoteDecrypted.PlaintextJson);
+        }
+        catch (Exception ex)
+        {
+            return new ProfileSyncResult(false, false, "Error",
+                $"Remote file '{resolvedRemotePath}' failed validation: {ex.Message}");
+        }
+
+        var baseline = await LoadBaselineAsync(syncTargetKey, cancellationToken).ConfigureAwait(false);
+        var plan = ProfileSyncMerger.Analyze(localDoc, remoteDoc, baseline, targetLabel);
+
+        IReadOnlyDictionary<Guid, ProfileSyncDecision>? decisions = null;
+        if (plan.PendingItems.Count > 0)
+        {
+            if (_reviewPrompter is null)
+            {
+                return new ProfileSyncResult(false, false, "Canceled",
+                    "Sync requires confirmation for profile changes or deletions, but no review dialog is available.");
+            }
+
+            var reviewResponse = await _reviewPrompter.ReviewChangesAsync(plan.ReviewRequest, cancellationToken)
+                .ConfigureAwait(false);
+            if (reviewResponse is null)
+            {
+                return new ProfileSyncResult(false, false, "Canceled",
+                    "Profile sync canceled - no changes were made.");
+            }
+
+            decisions = reviewResponse.Decisions;
+        }
+
+        var applied = ProfileSyncMerger.Apply(plan, decisions, syncTargetKey);
+
+        if (applied.LocalChanged)
+        {
+            await _profileStorageService.SaveStorageAsync(applied.FinalLocal.Profiles, applied.FinalLocal.ManagedKeys)
+                .ConfigureAwait(false);
+        }
+
+        if (applied.RemoteChanged)
+        {
+            var encodedRemote = _profileStorageService.SerializeForRemote(applied.FinalRemote, remoteDecrypted.EncryptionPassword);
+            var encodedRemoteBytes = Encoding.UTF8.GetBytes(encodedRemote);
+            await UploadRemotePayloadAsync(client, encodedRemoteBytes, resolvedRemotePath, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        await SaveBaselineAsync(applied.NextBaseline, cancellationToken).ConfigureAwait(false);
+
+        if (File.Exists(localPath))
+        {
+            var latestLocalBytes = await File.ReadAllBytesAsync(localPath, cancellationToken).ConfigureAwait(false);
+            if (latestLocalBytes.Length > 0)
+            {
+                await UpdateSyncBaselineHashAsync(ComputeSha256Hex(latestLocalBytes)).ConfigureAwait(false);
+            }
+        }
+
+        return new ProfileSyncResult(true, applied.LocalChanged, applied.DirectionLabel, applied.SummaryMessage);
     }
 
-    private async Task UploadAndRecordAsync(
+    private async Task<ProfileSyncBaselineDocument?> LoadBaselineAsync(string syncTargetKey, CancellationToken cancellationToken)
+    {
+        var json = await _profileStorageService.ReadAuxiliaryFileAsync(BaselineFilePath, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            var doc = JsonSerializer.Deserialize(json, SimpleSshJsonContext.Default.ProfileSyncBaselineDocument);
+            if (doc is null || !string.Equals(doc.SyncTargetKey, syncTargetKey, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            doc.Profiles ??= [];
+            doc.ManagedKeys ??= [];
+            return doc;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task SaveBaselineAsync(ProfileSyncBaselineDocument baseline, CancellationToken cancellationToken)
+    {
+        var json = JsonSerializer.Serialize(baseline, SimpleSshJsonContext.Default.ProfileSyncBaselineDocument);
+        await _profileStorageService.WriteAuxiliaryFileAsync(BaselineFilePath, json, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static ProfileSyncBaselineDocument BuildBaselineDocument(ProfileStorageDocument doc, string syncTargetKey) => new()
+    {
+        SchemaVersion = 1,
+        SyncTargetKey = syncTargetKey,
+        Profiles = doc.Profiles.Select(ProfileSyncMerger.CloneForBaseline).ToList(),
+        ManagedKeys = doc.ManagedKeys.Select(k => new ManagedSshKeyBaselineEntry
+        {
+            Id = k.Id,
+            Name = k.Name,
+            Fingerprint = k.Fingerprint
+        }).ToList()
+    };
+
+    private static async Task UploadRemotePayloadAsync(
         SftpClient client,
-        string localPath,
-        byte[] localBytes,
-        string localHash,
+        byte[] payloadBytes,
         string resolvedRemotePath,
         CancellationToken cancellationToken)
     {
         var remoteParent = SftpTransferService.GetParentRemotePath(resolvedRemotePath);
         await EnsureRemoteParentChainAsync(client, remoteParent, cancellationToken).ConfigureAwait(false);
 
-        using var ms = new MemoryStream(localBytes, writable: false);
+        using var ms = new MemoryStream(payloadBytes, writable: false);
         await client.UploadFileAsync(ms, resolvedRemotePath, canOverride: true, null, cancellationToken)
             .ConfigureAwait(false);
-
-        try
-        {
-            var attrs = await client.GetAttributesAsync(resolvedRemotePath, cancellationToken).ConfigureAwait(false);
-            var remoteUtc = DateTime.SpecifyKind(attrs.LastWriteTimeUtc, DateTimeKind.Utc);
-            File.SetLastWriteTimeUtc(localPath, remoteUtc);
-        }
-        catch
-        {
-            // Ignore timestamp alignment failures on filesystems without mtime support.
-        }
-
-        await UpdateSyncBaselineHashAsync(localHash).ConfigureAwait(false);
     }
 
     private async Task UpdateSyncBaselineHashAsync(string hash)
@@ -229,53 +308,6 @@ public sealed class ProfileSyncService
             {
                 await client.CreateDirectoryAsync(current, cancellationToken).ConfigureAwait(false);
             }
-        }
-    }
-
-    private static bool TryValidateSyncPayload(byte[] bytes, out string error)
-    {
-        if (bytes.Length == 0)
-        {
-            error = "File is empty.";
-            return false;
-        }
-
-        try
-        {
-            var json = Encoding.UTF8.GetString(bytes);
-            if (ProfileEncryptionService.IsEncryptedJson(json))
-            {
-                error = string.Empty;
-                return true;
-            }
-
-            var trimmed = json.AsSpan().TrimStart();
-            if (!trimmed.IsEmpty && trimmed[0] == '[')
-            {
-                var legacy = JsonSerializer.Deserialize(json, SimpleSshJsonContext.Default.ListSshConnectionProfile);
-                if (legacy is not null)
-                {
-                    error = string.Empty;
-                    return true;
-                }
-            }
-            else
-            {
-                var doc = JsonSerializer.Deserialize(json, SimpleSshJsonContext.Default.ProfileStorageDocument);
-                if (doc is not null)
-                {
-                    error = string.Empty;
-                    return true;
-                }
-            }
-
-            error = "Unrecognized JSON format.";
-            return false;
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-            return false;
         }
     }
 

@@ -15,6 +15,11 @@ public sealed record ProfileStorageLoadResult(
     bool IsLocked,
     string ErrorMessage);
 
+public sealed record RemoteVaultDecryptResult(
+    string PlaintextJson,
+    string? EncryptionPassword,
+    bool WasEncrypted);
+
 /// <summary>
 /// Persists SSH connection profiles and managed SSH keys in the user-configured JSON file path,
 /// with optional AES-256-GCM authenticated encryption.
@@ -205,6 +210,199 @@ public sealed class ProfileStorageService
         }
 
         await WriteDocumentAsync(trimmed, currentProfiles, currentKeys).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Decrypts a remote (or external) vault JSON payload if encrypted, trying the current session password first
+    /// and prompting interactively when needed. Returns <c>null</c> if the user cancels decryption.
+    /// </summary>
+    public async Task<RemoteVaultDecryptResult?> DecryptRemotePayloadAsync(
+        string rawText,
+        string sourceLabel,
+        CancellationToken cancellationToken = default)
+    {
+        if (!ProfileEncryptionService.IsEncryptedJson(rawText))
+        {
+            return new RemoteVaultDecryptResult(rawText, null, WasEncrypted: false);
+        }
+
+        if (!string.IsNullOrEmpty(_sessionPassword) &&
+            ProfileEncryptionService.TryDecrypt(rawText, _sessionPassword, out var sessionPlaintext, out _))
+        {
+            return new RemoteVaultDecryptResult(sessionPlaintext, _sessionPassword, WasEncrypted: true);
+        }
+
+        var instruction = $"Enter the password to decrypt profiles and SSH keys from:\n{sourceLabel}";
+        while (true)
+        {
+            var entered = await _promptService.PromptAsync(
+                new AuthPromptRequest(
+                    "Decrypt Synced Profiles",
+                    sourceLabel,
+                    instruction,
+                    "Storage password:",
+                    IsSecret: true,
+                    IsTotp: false),
+                cancellationToken).ConfigureAwait(false);
+
+            if (entered is null)
+            {
+                return null;
+            }
+
+            if (ProfileEncryptionService.TryDecrypt(rawText, entered, out var plaintext, out var error))
+            {
+                return new RemoteVaultDecryptResult(plaintext, entered, WasEncrypted: true);
+            }
+
+            instruction = $"{error} Try again or cancel to abort sync.\n{sourceLabel}";
+        }
+    }
+
+    /// <summary>
+    /// Serializes a <see cref="ProfileStorageDocument"/> and encrypts it with <paramref name="preferredEncryptionPassword"/>
+    /// (falling back to the active session encryption password when set).
+    /// </summary>
+    public string SerializeForRemote(ProfileStorageDocument doc, string? preferredEncryptionPassword)
+    {
+        var plaintextJson = JsonSerializer.Serialize(doc, SimpleSshJsonContext.Default.ProfileStorageDocument);
+        var password = !string.IsNullOrEmpty(preferredEncryptionPassword)
+            ? preferredEncryptionPassword
+            : _sessionPassword;
+
+        return !string.IsNullOrEmpty(password)
+            ? ProfileEncryptionService.Encrypt(plaintextJson, password)
+            : plaintextJson;
+    }
+
+    /// <summary>
+    /// Reads an auxiliary JSON file (such as the sync baseline), transparently decrypting it when encrypted.
+    /// </summary>
+    public async Task<string?> ReadAuxiliaryFileAsync(string path, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            var rawText = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            if (!ProfileEncryptionService.IsEncryptedJson(rawText))
+            {
+                return rawText;
+            }
+
+            if (!string.IsNullOrEmpty(_sessionPassword) &&
+                ProfileEncryptionService.TryDecrypt(rawText, _sessionPassword, out var plaintext, out _))
+            {
+                return plaintext;
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Atomically writes an auxiliary JSON file (such as the sync baseline), encrypting it with the active storage passphrase when set.
+    /// </summary>
+    public async Task WriteAuxiliaryFileAsync(string path, string plaintextJson, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var payload = !string.IsNullOrEmpty(_sessionPassword)
+                ? ProfileEncryptionService.Encrypt(plaintextJson, _sessionPassword)
+                : plaintextJson;
+
+            var tempPath = path + ".tmp";
+            await File.WriteAllTextAsync(tempPath, payload, cancellationToken).ConfigureAwait(false);
+            File.Move(tempPath, path, overwrite: true);
+        }
+        catch
+        {
+            // Ignore auxiliary baseline persistence errors.
+        }
+    }
+
+    /// <summary>
+    /// Parses a decrypted v1 array or v2 <see cref="ProfileStorageDocument"/> without injecting synthetic default profiles.
+    /// </summary>
+    public static ProfileStorageDocument ParseStorageDocument(string plaintextJson)
+    {
+        List<SshConnectionProfile>? profiles = null;
+        List<ManagedSshKey>? keys = null;
+
+        var trimmed = plaintextJson.AsSpan().TrimStart();
+        if (!trimmed.IsEmpty && trimmed[0] == '[')
+        {
+            profiles = JsonSerializer.Deserialize(plaintextJson, SimpleSshJsonContext.Default.ListSshConnectionProfile);
+        }
+        else
+        {
+            var doc = JsonSerializer.Deserialize(plaintextJson, SimpleSshJsonContext.Default.ProfileStorageDocument);
+            if (doc is not null)
+            {
+                profiles = doc.Profiles;
+                keys = doc.ManagedKeys;
+            }
+        }
+
+        profiles ??= [];
+        keys ??= [];
+        NormalizeProfilesMetadata(profiles);
+
+        return new ProfileStorageDocument
+        {
+            SchemaVersion = 2,
+            Profiles = profiles,
+            ManagedKeys = keys
+        };
+    }
+
+    private static bool NormalizeProfilesMetadata(List<SshConnectionProfile> profiles)
+    {
+        var mutated = false;
+        foreach (var profile in profiles)
+        {
+            if (profile.KeepAliveIntervalSeconds < 0)
+            {
+                profile.KeepAliveIntervalSeconds = AppSettings.DefaultKeepAliveIntervalSeconds;
+                mutated = true;
+            }
+            else if (profile.KeepAliveIntervalSeconds > 3600)
+            {
+                profile.KeepAliveIntervalSeconds = 3600;
+                mutated = true;
+            }
+
+            profile.PortForwards ??= [];
+            foreach (var rule in profile.PortForwards)
+            {
+                if (rule.ProfileId == Guid.Empty)
+                {
+                    rule.ProfileId = profile.Id;
+                }
+
+                if (string.IsNullOrWhiteSpace(rule.ProfileName))
+                {
+                    rule.ProfileName = string.IsNullOrWhiteSpace(profile.Name)
+                        ? profile.DisplayEndpoint
+                        : profile.Name;
+                }
+            }
+        }
+
+        return mutated;
     }
 
     private async Task WriteDocumentAsync(

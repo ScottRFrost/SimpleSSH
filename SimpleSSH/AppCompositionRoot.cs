@@ -21,6 +21,7 @@ public sealed class AppCompositionRoot : IDisposable
         ConfirmationService = new AvaloniaConfirmationService();
         KeyExportPrompter = new AvaloniaKeyExportPrompter();
         ConnectionExportPrompter = new AvaloniaConnectionExportPrompter();
+        ProfileSyncReviewPrompter = new AvaloniaProfileSyncReviewPrompter();
 
         ThemeService = new AvaloniaThemeService();
         KeyService = new SshKeyService();
@@ -31,7 +32,11 @@ public sealed class AppCompositionRoot : IDisposable
             UiDispatcher,
             KeyService,
             () => AppSettingsService.Current.DefaultKeepAliveSeconds);
-        ProfileSyncService = new ProfileSyncService(AppSettingsService, ProfileStorageService, ConnectionManager);
+        ProfileSyncService = new ProfileSyncService(
+            AppSettingsService,
+            ProfileStorageService,
+            ConnectionManager,
+            ProfileSyncReviewPrompter);
 
         MainViewModel = new MainViewModel(
             ProfileStorageService,
@@ -83,6 +88,8 @@ public sealed class AppCompositionRoot : IDisposable
     public AvaloniaKeyExportPrompter KeyExportPrompter { get; }
 
     public AvaloniaConnectionExportPrompter ConnectionExportPrompter { get; }
+
+    public AvaloniaProfileSyncReviewPrompter ProfileSyncReviewPrompter { get; }
 
     public SshKeyService KeyService { get; }
 

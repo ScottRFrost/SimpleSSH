@@ -1175,5 +1175,49 @@
                 </StackPanel>
             </Border>
         </Grid>
+
+        <!-- SingleView Profile Sync Review Fallback Overlay (Android) -->
+        <Grid x:Name="SingleViewSyncReviewOverlay"
+              Grid.RowSpan="2"
+              IsVisible="False"
+              Background="#B0000000">
+            <Border Classes="fluent-card"
+                    BorderBrush="{DynamicResource PrimaryBrush}"
+                    MaxWidth="560"
+                    MaxHeight="620"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Center"
+                    Margin="16">
+                <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
+                    <StackPanel Grid.Row="0" Spacing="4">
+                        <TextBlock Text="Review Profile Sync Changes" Classes="title-lg" />
+                        <TextBlock x:Name="OverlaySyncReviewTargetText"
+                                   Classes="mono-sm"
+                                   Foreground="{DynamicResource PrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="OverlaySyncReviewAutoBanner"
+                                   IsVisible="False"
+                                   Classes="body-sm"
+                                   Foreground="{DynamicResource SuccessBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <ScrollViewer Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="OverlaySyncReviewItemsHost" Spacing="10" Margin="0,0,4,0" />
+                    </ScrollViewer>
+
+                    <StackPanel Grid.Row="2"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                Spacing="8"
+                                Margin="0,4,0,0">
+                        <Button Content="Cancel Sync" Click="OnOverlaySyncReviewCancelClicked" />
+                        <Button Classes="accent" Content="Confirm &amp; Sync" Click="OnOverlaySyncReviewConfirmClicked" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

@@ -1,0 +1,67 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SimpleSSH.Views.ProfileSyncReviewDialog"
+        Title="Review Profile Sync Changes"
+        WindowStartupLocation="CenterOwner"
+        CanResize="True"
+        MinWidth="560"
+        MinHeight="380"
+        Width="740"
+        MaxHeight="680"
+        SizeToContent="Height"
+        KeyDown="OnWindowKeyDown"
+        FontFamily="{StaticResource UiFontFamily}"
+        Background="{DynamicResource SurfaceContainerBrush}">
+
+    <Border Padding="20" Background="{DynamicResource SurfaceContainerBrush}">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
+
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Spacing="6">
+                <TextBlock Text="Review Profile Sync Changes" Classes="title-lg" />
+                <TextBlock x:Name="TargetLabelText"
+                           Classes="mono-sm"
+                           Foreground="{DynamicResource PrimaryBrush}"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="AutoAddBannerText"
+                           IsVisible="False"
+                           Classes="body-sm"
+                           Foreground="{DynamicResource SuccessBrush}"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Scrollable Change / Deletion Cards -->
+            <ScrollViewer Grid.Row="1"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="ItemsHost" Spacing="12" Margin="0,0,6,0" />
+            </ScrollViewer>
+
+            <!-- Footer Actions -->
+            <Border Grid.Row="2"
+                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                    BorderThickness="0,1,0,0"
+                    Padding="0,12,0,0">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Grid.Column="0"
+                               Classes="body-sm"
+                               Text="New entries are added automatically. Review modified or deleted profiles above before continuing."
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                VerticalAlignment="Center">
+                        <Button x:Name="CancelButton"
+                                Content="Cancel Sync"
+                                Click="OnCancelClicked" />
+                        <Button x:Name="ConfirmButton"
+                                Classes="accent"
+                                Content="Confirm &amp; Sync"
+                                Click="OnConfirmClicked" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>
