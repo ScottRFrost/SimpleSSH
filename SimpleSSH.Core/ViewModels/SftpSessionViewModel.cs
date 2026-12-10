@@ -89,6 +89,8 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
 
     public string EndpointLabel { get; }
 
+    public string ConnectionKey => SshConnectionManager.BuildKey(_profile.Host, _profile.Port, _profile.Username);
+
     [ObservableProperty]
     public partial bool IsSidebarExpanded { get; set; }
 
@@ -1118,6 +1120,34 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
 
         return Directory.GetCurrentDirectory();
+    }
+
+    public void UpdateKeepAliveInterval(int keepAliveSeconds)
+    {
+        var normalized = SshConnectionManager.NormalizeKeepAliveSeconds(keepAliveSeconds);
+        _profile.KeepAliveIntervalSeconds = normalized;
+
+        var client = _sftpClient;
+        if (client is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (client.IsConnected)
+            {
+                client.KeepAliveInterval = SshConnectionManager.ResolveKeepAliveInterval(normalized);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore races with SFTP shutdown.
+        }
+        catch
+        {
+            // Ignore transient timer update issues.
+        }
     }
 
     private void DisconnectInternal()

@@ -1071,6 +1071,19 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             }
         }
         await SaveVaultAsync();
+
+        var connectionKey = SshConnectionManager.BuildKey(profile.Host, profile.Port, profile.Username);
+        foreach (var tab in Tabs)
+        {
+            tab.UpdateKeepAliveForProfile(profile.Id, profile.KeepAliveIntervalSeconds);
+            if (tab.SftpSession is { } sftp &&
+                sftp.ConnectionKey.Equals(connectionKey, StringComparison.OrdinalIgnoreCase))
+            {
+                sftp.UpdateKeepAliveInterval(profile.KeepAliveIntervalSeconds);
+            }
+        }
+        _connectionManager.UpdateConnectionKeepAlive(profile);
+
         ProfileStatusMessage = $"Saved profile '{profile.Name}'";
     }
 
@@ -1142,13 +1155,66 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         await SaveVaultAsync();
     }
 
+    public async Task ApplyKeepAliveDefaultChangeAsync(int previousDefaultSeconds, int newDefaultSeconds)
+    {
+        var normalizedNew = SshConnectionManager.NormalizeKeepAliveSeconds(newDefaultSeconds);
+        var updatedVault = false;
+
+        if (normalizedNew != previousDefaultSeconds && !IsStorageLocked)
+        {
+            foreach (var profile in SavedProfiles)
+            {
+                if (profile.KeepAliveIntervalSeconds == previousDefaultSeconds)
+                {
+                    profile.KeepAliveIntervalSeconds = normalizedNew;
+                    updatedVault = true;
+                }
+            }
+
+            if (updatedVault)
+            {
+                await SaveVaultAsync();
+            }
+        }
+
+        foreach (var tab in Tabs)
+        {
+            tab.ApplyKeepAliveDefault(previousDefaultSeconds, normalizedNew);
+            if (tab.SftpSession is { } sftp)
+            {
+                sftp.UpdateKeepAliveInterval(ResolveKeepAliveForConnectionKey(sftp.ConnectionKey, normalizedNew));
+            }
+        }
+
+        _connectionManager.ApplyKeepAliveIntervals(key => ResolveKeepAliveForConnectionKey(key, normalizedNew));
+    }
+
+    private int ResolveKeepAliveForConnectionKey(string connectionKey, int fallbackDefault)
+    {
+        foreach (var profile in SavedProfiles)
+        {
+            if (SshConnectionManager.BuildKey(profile.Host, profile.Port, profile.Username)
+                .Equals(connectionKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return profile.KeepAliveIntervalSeconds;
+            }
+        }
+
+        return fallbackDefault;
+    }
+
     public async Task<(bool Success, string Error)> TogglePortForwardAsync(SshPortForwardRule rule)
     {
-        if (rule.IsActive)
+        if (rule.IsActive && _connectionManager.IsPortForwardActive(rule.Id))
         {
             await _connectionManager.StopPortForwardAsync(rule);
             UpdateWindowTitle();
             return (true, string.Empty);
+        }
+
+        if (rule.IsActive)
+        {
+            await _connectionManager.StopPortForwardAsync(rule);
         }
 
         var owner = SavedProfiles.FirstOrDefault(p => p.Id == rule.ProfileId);

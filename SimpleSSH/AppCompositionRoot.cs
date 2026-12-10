@@ -26,7 +26,11 @@ public sealed class AppCompositionRoot : IDisposable
         KeyService = new SshKeyService();
         AppSettingsService = new AppSettingsService(PathsProvider);
         ProfileStorageService = new ProfileStorageService(AppSettingsService, AuthPromptService);
-        ConnectionManager = new SshConnectionManager(AuthPromptService, UiDispatcher, KeyService);
+        ConnectionManager = new SshConnectionManager(
+            AuthPromptService,
+            UiDispatcher,
+            KeyService,
+            () => AppSettingsService.Current.DefaultKeepAliveSeconds);
         ProfileSyncService = new ProfileSyncService(AppSettingsService, ProfileStorageService, ConnectionManager);
 
         MainViewModel = new MainViewModel(

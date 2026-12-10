@@ -453,10 +453,17 @@
                             <TextBox Text="{Binding DefaultTimeoutSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Spacing="6">
-                            <TextBlock Text="Default Keep-Alive Interval (seconds)" FontSize="12" FontWeight="Medium" />
-                            <TextBox Text="{Binding DefaultKeepAliveSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
+                            <TextBlock Text="SSH Keep-Alive Interval (s, 0 to disable)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding DefaultKeepAliveSeconds}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     PlaceholderText="30 (0 = disabled)"
+                                     ToolTip.Tip="Seconds between SSH keep-alive packets on terminal, port forward, and SFTP connections. Set to 0 to disable." />
                         </StackPanel>
                     </Grid>
+
+                    <TextBlock Classes="body-sm"
+                               Text="Sends periodic SSH keep-alive packets on terminal, port forward, and SFTP connections by default. Set to 0 to disable."
+                               TextWrapping="Wrap" />
 
                     <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">

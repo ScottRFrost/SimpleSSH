@@ -5,6 +5,8 @@ namespace SimpleSSH.Core.Models;
 /// </summary>
 public class AppSettings
 {
+    public const int DefaultKeepAliveIntervalSeconds = 30;
+
     public string ThemeId { get; set; } = AppThemeCatalog.DefaultThemeId;
 
     public string ProfilesFilePath { get; set; } = string.Empty;
@@ -13,7 +15,7 @@ public class AppSettings
 
     public int DefaultTimeoutSeconds { get; set; } = 30;
 
-    public int DefaultKeepAliveSeconds { get; set; } = 30;
+    public int DefaultKeepAliveSeconds { get; set; } = DefaultKeepAliveIntervalSeconds;
 
     public int DefaultColumns { get; set; } = 120;
 

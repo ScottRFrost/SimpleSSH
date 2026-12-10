@@ -368,6 +368,7 @@ public partial class SettingsViewModel : ObservableObject
             }
 
             var previousSettings = _appSettingsService.Current;
+            var previousKeepAlive = previousSettings.DefaultKeepAliveSeconds;
             var remotePath = string.IsNullOrWhiteSpace(ProfileSyncRemotePath)
                 ? "simplessh-profiles.json"
                 : ProfileSyncRemotePath.Trim();
@@ -405,8 +406,10 @@ public partial class SettingsViewModel : ObservableObject
 
             await _appSettingsService.SaveAsync(updated);
             await _mainViewModel.ReloadProfilesFromStorageAsync(allowInteractiveUnlock: true);
+            await _mainViewModel.ApplyKeepAliveDefaultChangeAsync(previousKeepAlive, updated.DefaultKeepAliveSeconds);
             _mainViewModel.NotifySettingsChanged();
 
+            DefaultKeepAliveSeconds = updated.DefaultKeepAliveSeconds;
             SegmentedSftpDownloadsEnabled = updated.SegmentedSftpDownloadsEnabled;
             SegmentedSftpMinFileSizeMb = updated.SegmentedSftpMinFileSizeMb;
             SegmentedSftpSegmentCount = updated.SegmentedSftpSegmentCount;

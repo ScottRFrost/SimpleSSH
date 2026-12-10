@@ -112,6 +112,10 @@ public sealed class AppSettingsService
             settings.ProfileSyncRemotePath = "simplessh-profiles.json";
         }
 
+        settings.DefaultKeepAliveSeconds = settings.DefaultKeepAliveSeconds < 0
+            ? AppSettings.DefaultKeepAliveIntervalSeconds
+            : Math.Clamp(settings.DefaultKeepAliveSeconds, 0, 3600);
+
         return settings;
     }
 }

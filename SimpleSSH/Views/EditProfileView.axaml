@@ -229,8 +229,11 @@
 
                     <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">
-                            <TextBlock Text="Keep-Alive Interval (s)" FontSize="12" FontWeight="Medium" />
-                            <TextBox Text="{Binding KeepAliveIntervalSeconds}" FontFamily="{StaticResource MonoFontFamily}" />
+                            <TextBlock Text="Keep-Alive Interval (s, 0 to disable)" FontSize="12" FontWeight="Medium" />
+                            <TextBox Text="{Binding KeepAliveIntervalSeconds}"
+                                     FontFamily="{StaticResource MonoFontFamily}"
+                                     PlaceholderText="30 (0 = disabled)"
+                                     ToolTip.Tip="Seconds between SSH keep-alive packets for this profile's terminal, port forward, and SFTP connections. Set to 0 to disable." />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Spacing="6">
                             <TextBlock Text="Retry Attempts" FontSize="12" FontWeight="Medium" />

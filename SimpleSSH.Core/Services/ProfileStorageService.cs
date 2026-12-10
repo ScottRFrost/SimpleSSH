@@ -320,6 +320,17 @@ public sealed class ProfileStorageService
 
         foreach (var profile in profiles)
         {
+            if (profile.KeepAliveIntervalSeconds < 0)
+            {
+                profile.KeepAliveIntervalSeconds = AppSettings.DefaultKeepAliveIntervalSeconds;
+                mutated = true;
+            }
+            else if (profile.KeepAliveIntervalSeconds > 3600)
+            {
+                profile.KeepAliveIntervalSeconds = 3600;
+                mutated = true;
+            }
+
             profile.PortForwards ??= [];
             foreach (var rule in profile.PortForwards)
             {

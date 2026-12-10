@@ -594,6 +594,22 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         return cloned;
     }
 
+    public void ApplyKeepAliveDefault(int previousDefaultSeconds, int newDefaultSeconds)
+    {
+        if (_profileSnapshot.KeepAliveIntervalSeconds == previousDefaultSeconds)
+        {
+            _profileSnapshot.KeepAliveIntervalSeconds = SshConnectionManager.NormalizeKeepAliveSeconds(newDefaultSeconds);
+        }
+    }
+
+    public void UpdateKeepAliveForProfile(Guid profileId, int keepAliveSeconds)
+    {
+        if (SourceProfileId == profileId)
+        {
+            _profileSnapshot.KeepAliveIntervalSeconds = SshConnectionManager.NormalizeKeepAliveSeconds(keepAliveSeconds);
+        }
+    }
+
     public void ResizeTerminal(uint cols, uint rows, uint widthPx, uint heightPx)
     {
         if (IsLocalShellTab)
