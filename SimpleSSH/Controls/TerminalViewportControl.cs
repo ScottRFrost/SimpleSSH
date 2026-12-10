@@ -82,6 +82,11 @@ public sealed class TerminalViewportControl : Control
             UpdateTerminalDimensions();
             RequestRedraw(immediate: true);
         }
+        else if (change.Property == IsVisibleProperty && change.GetNewValue<bool>())
+        {
+            UpdateTerminalDimensions();
+            RequestRedraw(immediate: true);
+        }
     }
 
     protected override void OnSizeChanged(SizeChangedEventArgs e)

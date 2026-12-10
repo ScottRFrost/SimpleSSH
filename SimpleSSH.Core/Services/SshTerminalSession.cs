@@ -16,6 +16,7 @@ public sealed class SshTerminalSession : IDisposable
     private readonly SshConnectionManager _connectionManager;
     private readonly Decoder _utf8Decoder = Encoding.UTF8.GetDecoder();
     private readonly TerminalBuffer _buffer = new();
+    private readonly Lock _readSync = new();
     private readonly Lock _writeSync = new();
 
     private SharedSshConnection? _sharedConnection;
@@ -271,17 +272,21 @@ public sealed class SshTerminalSession : IDisposable
                 ? $"Opened interactive shell on shared SSH connection ({ServerBanner})."
                 : $"Connected ({ServerBanner}). Opening interactive shell...");
 
+            _shellStream = stream;
+            _state = SessionState.Connected;
+
             stream.DataReceived += OnShellDataReceived;
             stream.ErrorOccurred += OnShellErrorOccurred;
             stream.Closed += OnShellClosed;
-            _shellStream = stream;
 
             if (_viewportCols >= 20 && _viewportRows >= 5)
             {
                 Resize(_viewportCols, _viewportRows, _viewportWidthPx, _viewportHeightPx);
             }
 
-            _state = SessionState.Connected;
+            // Drain any initial MOTD/prompt bytes that arrived before DataReceived was subscribed.
+            DrainShellStream(stream);
+
             StateChanged?.Invoke(this, (SessionState.Connected, string.Empty));
         }
         catch (OperationCanceledException)
@@ -360,32 +365,99 @@ public sealed class SshTerminalSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// Drains any currently buffered bytes from <paramref name="stream"/> while <paramref name="hasDataAvailable"/> returns true.
+    /// </summary>
+    public bool DrainStreamChunks(Stream stream, Func<bool> hasDataAvailable)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(hasDataAvailable);
+        return DrainBufferedStreamCore(stream, hasDataAvailable, static () => true);
+    }
+
     private void OnShellDataReceived(object? sender, ShellDataEventArgs e)
     {
-        if (e.Data is null || e.Data.Length == 0)
+        DrainShellStream(sender as ShellStream ?? _shellStream);
+    }
+
+    private void DrainShellStream(ShellStream? stream)
+    {
+        if (stream is null || _disposed)
         {
             return;
         }
 
-        var maxChars = Encoding.UTF8.GetMaxCharCount(e.Data.Length);
-        var rented = ArrayPool<char>.Shared.Rent(maxChars);
-        try
+        DrainBufferedStreamCore(stream, () => stream.DataAvailable, () => ReferenceEquals(_shellStream, stream));
+    }
+
+    private bool DrainBufferedStreamCore(Stream stream, Func<bool> hasDataAvailable, Func<bool> isActive)
+    {
+        var producedOutput = false;
+        byte[]? rentedBytes = null;
+        char[]? rentedChars = null;
+
+        lock (_readSync)
         {
-            var count = _utf8Decoder.GetChars(e.Data, 0, e.Data.Length, rented, 0, flush: false);
-            if (count == 0)
+            if (_disposed || !isActive())
             {
-                return;
+                return false;
             }
 
-            _buffer.Append(rented.AsSpan(0, count));
+            try
+            {
+                while (!_disposed && isActive() && hasDataAvailable())
+                {
+                    rentedBytes ??= ArrayPool<byte>.Shared.Rent(8192);
+                    rentedChars ??= ArrayPool<char>.Shared.Rent(Encoding.UTF8.GetMaxCharCount(rentedBytes.Length));
+
+                    var bytesRead = stream.Read(rentedBytes, 0, rentedBytes.Length);
+                    if (bytesRead <= 0)
+                    {
+                        break;
+                    }
+
+                    var charCount = _utf8Decoder.GetChars(rentedBytes, 0, bytesRead, rentedChars, 0, flush: false);
+                    if (charCount > 0)
+                    {
+                        _buffer.Append(rentedChars.AsSpan(0, charCount));
+                        producedOutput = true;
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore races when the stream is torn down concurrently.
+            }
+            catch (IOException)
+            {
+                // Ignore stream read errors when closing concurrently.
+            }
+            catch (InvalidOperationException)
+            {
+                // Ignore invalid state errors if the underlying channel already closed.
+            }
+            finally
+            {
+                if (rentedBytes is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(rentedBytes);
+                }
+
+                if (rentedChars is not null)
+                {
+                    ArrayPool<char>.Shared.Return(rentedChars);
+                }
+            }
+        }
+
+        if (producedOutput && !_disposed)
+        {
             Interlocked.Increment(ref _noEchoProbeGeneration);
             UpdatePasswordPromptDetection();
             OutputUpdated?.Invoke(this, EventArgs.Empty);
         }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(rented);
-        }
+
+        return producedOutput;
     }
 
     private void UpdatePasswordPromptDetection()

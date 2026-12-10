@@ -241,19 +241,12 @@
                                             </StackPanel>
                                         </Grid>
 
-                                        <!-- Row 1: Hostnames / CLI (full card width so long hostnames never sit under buttons) -->
-                                        <WrapPanel Orientation="Horizontal">
-                                            <TextBlock Classes="mono-sm"
-                                                       Text="{Binding MappingSummary}"
-                                                       Foreground="{DynamicResource OnSurfaceBrush}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,0,14,2" />
-                                            <TextBlock Classes="mono-sm"
-                                                       Text="{Binding CliEquivalent}"
-                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,0,0,2" />
-                                        </WrapPanel>
+                                        <!-- Row 1: Hostname / port mapping (full card width so long hostnames never sit under buttons) -->
+                                        <TextBlock Classes="mono-sm"
+                                                   Text="{Binding MappingSummary}"
+                                                   Foreground="{DynamicResource OnSurfaceBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,2" />
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
