@@ -1,4 +1,5 @@
 #!/usr/bin/env pwsh
+#requires -Version 7.0
 # Publishes this OS's SimpleSSH Velopack release and merges it into the GitHub release v<Version>.
 # Run it once on each OS you ship (NativeAOT cannot cross-compile): Windows, macOS, Linux.
 # Prereqs: PowerShell 7, .NET 11 SDK, gh CLI (authenticated), vpk (dotnet tool install -g vpk — same
@@ -18,9 +19,29 @@ elseif ($IsMacOS) { $rid = "osx-arm64"; $mainExe = "SimpleSSH.Desktop"; $icon = 
 elseif ($IsLinux) { $rid = "linux-x64"; $mainExe = "SimpleSSH.Desktop"; $icon = "SimpleSSH/Assets/appicon.png" }
 else { throw "Unsupported OS" }
 
-# `gh release`/`vpk upload` tag against the remote default branch HEAD; unpushed commits would be mistagged.
-$unpushed = git -C $repoRoot rev-list "@{u}..HEAD" --count
-if ($LASTEXITCODE -ne 0 -or [int]$unpushed -gt 0) { throw "Push your commits before publishing (unpushed: $unpushed)." }
+# Pre-flight (before any build): `gh release`/`vpk upload` tag against the remote default branch HEAD, so the local
+# checkout must be clean, on that branch, and identical to its upstream.
+$defaultBranch = "master"
+$remoteHead = git -C $repoRoot symbolic-ref refs/remotes/origin/HEAD 2>$null
+if ($LASTEXITCODE -eq 0 -and $remoteHead) { $defaultBranch = ($remoteHead -replace '^refs/remotes/origin/', '') }
+
+$branch = git -C $repoRoot branch --show-current
+if ($branch -ne $defaultBranch) { throw "Publish from '$defaultBranch' (current branch: '$branch')." }
+
+if (git -C $repoRoot status --porcelain) { throw "Working tree is not clean; commit or stash your changes before publishing." }
+
+git -C $repoRoot rev-parse --abbrev-ref '@{u}' 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Branch '$branch' has no upstream configured; push it with -u first." }
+
+git -C $repoRoot fetch origin
+if ($LASTEXITCODE -ne 0) { throw "git fetch origin failed with exit code $LASTEXITCODE" }
+
+$head = git -C $repoRoot rev-parse HEAD
+$upstream = git -C $repoRoot rev-parse '@{u}'
+if ($head -ne $upstream) { throw "HEAD ($head) differs from upstream ($upstream): push or pull before publishing." }
+
+$token = if ($env:GITHUB_PAT) { $env:GITHUB_PAT } else { (gh auth token) }
+if ([string]::IsNullOrWhiteSpace($token)) { throw "No GitHub token: set `$env:GITHUB_PAT or run 'gh auth login'." }
 
 Write-Host "Publishing SimpleSSH v$version for $rid"
 
@@ -35,8 +56,6 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXIT
 
 # The csproj's macOS target drops a hand-made SimpleSSH.app into the publish dir; vpk builds its own bundle.
 Remove-Item (Join-Path $publishDir "SimpleSSH.app") -Recurse -Force -ErrorAction SilentlyContinue
-
-$token = if ($env:GITHUB_PAT) { $env:GITHUB_PAT } else { (gh auth token) }
 
 # Best effort: previous releases give vpk a baseline for delta packages. Failure is expected on the first release.
 try {
