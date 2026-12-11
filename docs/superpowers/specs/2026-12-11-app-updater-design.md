@@ -7,7 +7,7 @@ Ports the GitHubMonitor updater to SimpleSSH: Velopack self-update on desktop (W
 - Releases are published to the public GitHub repo `ScottRFrost/SimpleSSH`. No token and no proxy: the updater reads releases directly.
 - Desktop keeps `PublishAot=true`. If Velopack breaks the AOT publish or `vpk pack`, stop and revisit rather than dropping AOT.
 - Android cannot self-update, so it only notifies and opens the release page.
-- Version source of truth is `<Version>` in `SimpleSSH.Desktop.csproj`. Each release is tagged `v<Version>`.
+- Version source of truth is `<Version>` in `Directory.Build.props` (shared so Android compares against the same version). Each release is tagged `v<Version>`.
 - Update checks are silent: any failure means no banner.
 - Everything updater-related lives in one library, `SimpleSSH.Updater`. The existing projects get no new types, only the integration points listed below.
 
@@ -28,7 +28,8 @@ Layout (per the repo's conventions):
 ## Integration points in the existing app
 
 1. `SimpleSSH.sln`: add the project.
-2. `SimpleSSH.Desktop.csproj` and `SimpleSSH.csproj` (shared UI) and `SimpleSSH.Android.csproj`: one `ProjectReference` to `SimpleSSH.Updater` each, as needed.
+2. `SimpleSSH.Desktop.csproj` and `SimpleSSH.csproj` (shared UI): one `ProjectReference` to `SimpleSSH.Updater` each. Android reaches it transitively through `SimpleSSH`.
+2a. `Directory.Build.props`: one `<Version>` property.
 3. `SimpleSSH.Desktop/Program.cs`: first line of `Main` calls `UpdaterBootstrap.Initialize()`.
 4. `SimpleSSH/Views/MainView.axaml`: one `<updater:UpdateBanner Grid.Row="1" VerticalAlignment="Top" />` overlaid on the content row. No row or layout changes.
 
@@ -42,6 +43,8 @@ NativeAOT cannot cross-compile, so each OS builds and packs its own release:
 2. On each OS run the publish script: `dotnet publish -c Release -r <rid>`, then `vpk pack` (`--packId SimpleSSH`, `--mainExe SimpleSSH.Desktop[.exe]`, icon `appicon.ico`).
 3. The first platform creates the release (`gh release create v<Version>`); the others add files with `vpk upload github --merge`. Velopack keeps a feed per OS, so clients only see their own packages.
 4. `vpk download github` fetches the previous release as the delta baseline (best effort, `GITHUB_PAT` optional).
+
+`vpk pack` is run with `--skipVeloAppCheck`: vpk statically looks for `VelopackApp.Build().Run()` in the entry assembly, but the call lives in `SimpleSSH.Updater` (`UpdaterBootstrap.Initialize()`, first statement of `Main`), which that check cannot see. The factory only selects the Velopack service after that hook has run (`VelopackLocator.IsCurrentSet`), otherwise it falls back to notify-only.
 
 `scripts/publish.ps1` is written for PowerShell 7 so it runs on Windows, macOS and Linux. The existing macOS `.app` bundle target must be reconciled with `vpk pack`'s expected bundle layout; this is verified during implementation.
 
