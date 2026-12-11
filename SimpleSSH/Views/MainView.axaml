@@ -4,6 +4,7 @@
              xmlns:models="using:SimpleSSH.Core.Models"
              xmlns:controls="using:SimpleSSH.Controls"
              xmlns:views="using:SimpleSSH.Views"
+             xmlns:updater="using:SimpleSSH.Updater.Controls"
              x:Class="SimpleSSH.Views.MainView"
              x:Name="RootMainView"
              x:DataType="vm:MainViewModel"
@@ -1019,6 +1020,9 @@
                 <Border x:Name="EditProfileTabHost"
                         IsVisible="{Binding SelectedTab.IsEditProfileViewVisible, FallbackValue=False}" />
             </Grid>
+            <updater:UpdateBanner HorizontalAlignment="Right"
+                                  VerticalAlignment="Top"
+                                  Margin="0,8,12,0" />
         </Grid>
 
         <!-- SingleView Modal Auth Fallback Overlay (Android headless port forwards) -->

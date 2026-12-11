@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SimpleSSH.Core\SimpleSSH.Core.csproj" />
+    <ProjectReference Include="..\SimpleSSH.Updater\SimpleSSH.Updater.csproj" />
   </ItemGroup>
 
 </Project>
