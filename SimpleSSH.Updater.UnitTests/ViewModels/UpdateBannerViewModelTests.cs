@@ -124,6 +124,36 @@ public sealed class UpdateBannerViewModelTests
     }
 
     [Fact]
+    public async Task ActAsync_NotifyOnlyOpenUrlThrows_ShowsErrorAndKeepsBannerVisible()
+    {
+        var service = new FakeUpdateService(UpdateMode.NotifyOnly, Update);
+
+        var viewModel = new UpdateBannerViewModel(service, (_, _) => throw new InvalidOperationException("no browser"));
+
+        await viewModel.CheckAsync(CancellationToken.None);
+
+        await viewModel.ActAsync(CancellationToken.None);
+
+        Assert.True(viewModel.IsVisible);
+
+        Assert.Contains("no browser", viewModel.ErrorText);
+    }
+
+    [Fact]
+    public async Task CheckAsync_DismissedBeforeCheckCompletes_StaysHidden()
+    {
+        var service = new FakeUpdateService(UpdateMode.SelfUpdate, Update);
+
+        var viewModel = new UpdateBannerViewModel(service, (_, _) => Task.CompletedTask);
+
+        viewModel.Dismiss();
+
+        await viewModel.CheckAsync(CancellationToken.None);
+
+        Assert.False(viewModel.IsVisible);
+    }
+
+    [Fact]
     public async Task CheckAsync_UpdateFound_RaisesChanged()
     {
         var service = new FakeUpdateService(UpdateMode.SelfUpdate, Update);

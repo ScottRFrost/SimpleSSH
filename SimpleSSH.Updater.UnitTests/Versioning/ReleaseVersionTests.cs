@@ -13,6 +13,8 @@ public sealed class ReleaseVersionTests
     [InlineData("v1.2.2", "1.2.3", false)]
     [InlineData("v1.10.0", "1.9.0", true)]
     [InlineData("v1.3.0-beta.1", "1.2.0+abc123", true)]
+    [InlineData("v2", "1.9.0", true)]
+    [InlineData("v1", "1.0.0", false)]
     [InlineData("garbage", "1.0.0", false)]
     [InlineData("v1.0.1", null, false)]
     [InlineData(null, "1.0.0", false)]

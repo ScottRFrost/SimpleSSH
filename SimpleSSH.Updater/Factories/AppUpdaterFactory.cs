@@ -1,7 +1,3 @@
-using SimpleSSH.Updater.Services;
-using SimpleSSH.Updater.Versioning;
-using Velopack.Locators;
-
 namespace SimpleSSH.Updater.Factories;
 
 /// <summary>

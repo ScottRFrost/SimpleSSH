@@ -1,6 +1,3 @@
-using Velopack;
-using Velopack.Sources;
-
 namespace SimpleSSH.Updater.Services;
 
 /// <summary>
@@ -8,12 +5,16 @@ namespace SimpleSSH.Updater.Services;
 /// </summary>
 internal sealed class VelopackUpdateService : IAppUpdateService
 {
+    /// <summary>Repository settings used to build release page URLs.</summary>
     private readonly UpdaterOptions _options;
 
+    /// <summary>Logger for check failures.</summary>
     private readonly ILogger<VelopackUpdateService> _logger;
 
+    /// <summary>Velopack manager that checks, downloads and applies updates.</summary>
     private readonly UpdateManager _manager;
 
+    /// <summary>The update found by the last check, applied by <see cref="ApplyAndRestartAsync"/>.</summary>
     private UpdateInfo? _pendingUpdate;
 
     /// <summary>Creates the service for the given release source.</summary>

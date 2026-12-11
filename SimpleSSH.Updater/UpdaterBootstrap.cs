@@ -1,5 +1,3 @@
-using Velopack;
-
 namespace SimpleSSH.Updater;
 
 /// <summary>

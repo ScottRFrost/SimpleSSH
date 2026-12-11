@@ -1,11 +1,3 @@
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Layout;
-using Avalonia.Media;
-using Avalonia.Threading;
-using SimpleSSH.Updater.Factories;
-using SimpleSSH.Updater.ViewModels;
-
 namespace SimpleSSH.Updater.Controls;
 
 /// <summary>
@@ -13,6 +5,33 @@ namespace SimpleSSH.Updater.Controls;
 /// </summary>
 public sealed class UpdateBanner : UserControl
 {
+    /// <summary>Banner background color.</summary>
+    private const string BackgroundColor = "#1F3A5F";
+
+    /// <summary>Banner border color.</summary>
+    private const string BorderColor = "#3C6BA8";
+
+    /// <summary>Label of the dismiss button.</summary>
+    private const string DismissText = "Later";
+
+    /// <summary>Spacing between the message and the buttons.</summary>
+    private const double ButtonSpacing = 8;
+
+    /// <summary>Spacing between the button row and the error text.</summary>
+    private const double RowSpacing = 4;
+
+    /// <summary>Border thickness.</summary>
+    private const double BorderWidth = 1;
+
+    /// <summary>Border corner radius.</summary>
+    private const double BorderRadius = 6;
+
+    /// <summary>Horizontal padding inside the banner.</summary>
+    private const double PaddingHorizontal = 12;
+
+    /// <summary>Vertical padding inside the banner.</summary>
+    private const double PaddingVertical = 8;
+
     /// <summary>View model holding the banner state and actions.</summary>
     private readonly UpdateBannerViewModel _viewModel;
 
@@ -26,7 +45,7 @@ public sealed class UpdateBanner : UserControl
     private readonly Button _actionButton = new() { VerticalAlignment = VerticalAlignment.Center };
 
     /// <summary>Button that dismisses the banner.</summary>
-    private readonly Button _dismissButton = new() { Content = "Later", VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _dismissButton = new() { Content = DismissText, VerticalAlignment = VerticalAlignment.Center };
 
     /// <summary>Cancellation source scoped to the banner's lifetime.</summary>
     private readonly CancellationTokenSource _lifetime = new();
@@ -36,7 +55,7 @@ public sealed class UpdateBanner : UserControl
 
     /// <summary>Creates a banner using the platform-appropriate update service for the shipped repository.</summary>
     public UpdateBanner()
-        : this(AppUpdaterFactory.Create(UpdaterOptions.Default, NullLoggerFactory.Instance))
+        : this(CreateDefaultService())
     {
     }
 
@@ -65,20 +84,20 @@ public sealed class UpdateBanner : UserControl
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            Spacing = ButtonSpacing,
             Children = { _messageText, _actionButton, _dismissButton },
         };
 
         Content = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#1F3A5F")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#3C6BA8")),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(12, 8),
+            Background = new SolidColorBrush(Color.Parse(BackgroundColor)),
+            BorderBrush = new SolidColorBrush(Color.Parse(BorderColor)),
+            BorderThickness = new Thickness(BorderWidth),
+            CornerRadius = new CornerRadius(BorderRadius),
+            Padding = new Thickness(PaddingHorizontal, PaddingVertical),
             Child = new StackPanel
             {
-                Spacing = 4,
+                Spacing = RowSpacing,
                 Children = { buttons, _errorText },
             },
         };
@@ -98,7 +117,39 @@ public sealed class UpdateBanner : UserControl
 
         _checkStarted = true;
 
-        _ = Task.Run(() => _viewModel.CheckAsync(_lifetime.Token));
+        _ = Task.Run(RunCheckAsync);
+    }
+
+    /// <summary>Creates the default update service, falling back to one that never reports an update if creation fails.</summary>
+    /// <returns>The update service to use.</returns>
+    private static IAppUpdateService CreateDefaultService()
+    {
+        try
+        {
+            return AppUpdaterFactory.Create(UpdaterOptions.Default, NullLoggerFactory.Instance);
+        }
+        catch (Exception)
+        {
+            return new NullAppUpdateService();
+        }
+    }
+
+    /// <summary>Runs the one-time update check, making sure no exception goes unobserved.</summary>
+    /// <returns>A task that always completes without faulting.</returns>
+    private async Task RunCheckAsync()
+    {
+        try
+        {
+            await _viewModel.CheckAsync(_lifetime.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Banner is going away; nothing to report.
+        }
+        catch (Exception)
+        {
+            // The update services already log their failures; an update check must never take the app down.
+        }
     }
 
     /// <summary>Copies the view model state onto the controls. Must run on the UI thread.</summary>

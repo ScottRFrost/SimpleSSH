@@ -5,6 +5,10 @@ namespace SimpleSSH.Updater.Versioning;
 /// </summary>
 internal static class ReleaseVersion
 {
+    /// <summary>Appended to a bare major number so it parses as a version.</summary>
+    private const string MissingMinorSuffix = ".0";
+
+    /// <summary>Characters that start a pre-release or build suffix.</summary>
     private static readonly char[] SuffixSeparators = ['-', '+'];
 
     /// <summary>Removes a leading "v"/"V" from a release tag.</summary>
@@ -34,6 +38,10 @@ internal static class ReleaseVersion
         return candidateVersion > currentVersion;
     }
 
+    /// <summary>Parses a tag or version, ignoring prefix and suffix; a bare number such as "2" is read as "2.0".</summary>
+    /// <param name="text">The tag or version text.</param>
+    /// <param name="version">The parsed version, or an empty one on failure.</param>
+    /// <returns>True when parsing succeeded.</returns>
     private static bool TryParse(string? text, out Version version)
     {
         version = new Version();
@@ -50,6 +58,11 @@ internal static class ReleaseVersion
         if (suffixIndex >= 0)
         {
             normalized = normalized[..suffixIndex];
+        }
+
+        if (!normalized.Contains('.'))
+        {
+            normalized += MissingMinorSuffix;
         }
 
         return Version.TryParse(normalized, out version!);

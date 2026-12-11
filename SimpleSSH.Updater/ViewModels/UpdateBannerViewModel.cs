@@ -7,11 +7,17 @@ internal sealed class UpdateBannerViewModel(
     IAppUpdateService updateService,
     Func<string, CancellationToken, Task> openUrlAsync)
 {
+    /// <summary>Action label shown when the app can update itself.</summary>
     private const string SelfUpdateActionText = "Restart & update";
 
+    /// <summary>Action label shown when the user must download manually.</summary>
     private const string NotifyOnlyActionText = "Download";
 
+    /// <summary>The update found by the last check, if any.</summary>
     private AppUpdateInfo? _update;
+
+    /// <summary>Set once the user dismisses the banner so a late check cannot re-show it.</summary>
+    private volatile bool _dismissed;
 
     /// <summary>Raised after any state change. May be raised from a background thread.</summary>
     public event EventHandler? Changed;
@@ -38,7 +44,7 @@ internal sealed class UpdateBannerViewModel(
     {
         var update = await updateService.CheckForUpdateAsync(cancellationToken).ConfigureAwait(false);
 
-        if (update is null)
+        if (update is null || _dismissed)
         {
             return;
         }
@@ -66,7 +72,16 @@ internal sealed class UpdateBannerViewModel(
 
         if (updateService.Mode == UpdateMode.NotifyOnly)
         {
-            await openUrlAsync(_update.ReleaseUrl, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await openUrlAsync(_update.ReleaseUrl, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ErrorText = $"Could not open the release page: {ex.Message}";
+
+                RaiseChanged();
+            }
 
             return;
         }
@@ -96,11 +111,14 @@ internal sealed class UpdateBannerViewModel(
     /// <summary>Hides the banner for this session.</summary>
     public void Dismiss()
     {
+        _dismissed = true;
+
         IsVisible = false;
 
         RaiseChanged();
     }
 
+    /// <summary>Raises <see cref="Changed"/>.</summary>
     private void RaiseChanged()
     {
         Changed?.Invoke(this, EventArgs.Empty);

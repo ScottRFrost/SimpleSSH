@@ -1,6 +1,3 @@
-using SimpleSSH.Updater.Serialization;
-using SimpleSSH.Updater.Versioning;
-
 namespace SimpleSSH.Updater.Services;
 
 /// <summary>
@@ -12,8 +9,10 @@ internal sealed class GitHubReleaseUpdateService(
     string? currentVersion,
     ILogger<GitHubReleaseUpdateService> logger) : IAppUpdateService
 {
+    /// <summary>User-Agent header GitHub requires.</summary>
     private const string UserAgent = "SimpleSSH-Updater";
 
+    /// <summary>Accept header selecting the GitHub JSON API.</summary>
     private const string AcceptHeader = "application/vnd.github+json";
 
     /// <inheritdoc />
