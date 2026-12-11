@@ -46,7 +46,9 @@ try {
     Write-Warning "No previous release found; building full package only."
 }
 
-$packArgs = @("pack", "--packId", "SimpleSSH", "--packVersion", $version, "--packDir", $publishDir, "--mainExe", $mainExe, "--outputDir", $releaseDir)
+# --skipVeloAppCheck: vpk statically looks for VelopackApp.Build().Run() in the entry assembly, but SimpleSSH calls it
+# through SimpleSSH.Updater (UpdaterBootstrap.Initialize, first statement in Program.Main), which the check cannot see.
+$packArgs = @("pack", "--packId", "SimpleSSH", "--packVersion", $version, "--packDir", $publishDir, "--mainExe", $mainExe, "--outputDir", $releaseDir, "--skipVeloAppCheck")
 if ($icon) { $packArgs += @("--icon", (Join-Path $repoRoot $icon)) }
 vpk @packArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
