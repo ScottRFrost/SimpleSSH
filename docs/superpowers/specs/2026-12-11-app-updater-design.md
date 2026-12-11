@@ -1,6 +1,6 @@
 # App updater design
 
-Ports the GitHubMonitor updater to SimpleSSH: Velopack self-update on desktop (Windows, macOS, Linux), notify-only on Android and on desktop runs that are not installed.
+Ports the GitHubMonitor updater to SimpleSSH: Velopack self-update on desktop (Windows, macOS, Linux), notify-only on Android and on desktop runs that are not installed. All updater code lives in a new, self-contained library; the existing app changes only at a few small integration points.
 
 ## Decisions
 
@@ -9,37 +9,30 @@ Ports the GitHubMonitor updater to SimpleSSH: Velopack self-update on desktop (W
 - Android cannot self-update, so it only notifies and opens the release page.
 - Version source of truth is `<Version>` in `SimpleSSH.Desktop.csproj`. Each release is tagged `v<Version>`.
 - Update checks are silent: any failure means no banner.
+- Everything updater-related lives in one library, `SimpleSSH.Updater`. The existing projects get no new types, only the integration points listed below.
 
-## Components
+## New project: `SimpleSSH.Updater`
 
-### SimpleSSH.Core (no Velopack dependency)
+`net11.0` library (`IsAotCompatible`, `IsTrimmable`), references Avalonia (for the banner) and Velopack. It does not reference `SimpleSSH` or `SimpleSSH.Core`, so it can be removed by deleting the references and three integration lines.
 
-- `Abstractions/IAppUpdateService`
-  - `string? CurrentVersion`
-  - `UpdateMode Mode` (`SelfUpdate` or `NotifyOnly`)
-  - `Task<AppUpdateInfo?> CheckForUpdateAsync(CancellationToken)`: null when up to date or on any failure.
-  - `Task ApplyAndRestartAsync(CancellationToken)`: `SelfUpdate` only.
-- `Models/AppUpdateInfo`: `Version`, `ReleaseUrl`.
-- `Models/UpdateMode`: enum.
-- `Services/GitHubReleaseUpdateService` (internal sealed, `NotifyOnly`): unauthenticated GET of `releases/latest`, compares the tag with `CurrentVersion`. Uses a source-generated JSON context (AOT-safe), `ConfigureAwait(false)`, structured logging.
-- Repo owner/name live in named constants, not magic strings.
+Layout (per the repo's conventions):
 
-### SimpleSSH.Desktop
+- `Interfaces/IAppUpdateService`: `CurrentVersion`, `Mode`, `CheckForUpdateAsync(ct)` (null when up to date or on any failure), `ApplyAndRestartAsync(ct)` (`SelfUpdate` only).
+- `Models/AppUpdateInfo` (`Version`, `ReleaseUrl`), `Models/UpdateMode` (`SelfUpdate`, `NotifyOnly`), `Models/UpdaterOptions` (repo owner/name, constants not magic strings).
+- `Services/VelopackUpdateService` (internal sealed, `SelfUpdate`): wraps `UpdateManager(new GithubSource(repoUrl, null, false))`.
+- `Services/GitHubReleaseUpdateService` (internal sealed, `NotifyOnly`): unauthenticated GET of `releases/latest`, compares the tag with `CurrentVersion`. Source-generated JSON context (AOT-safe), `ConfigureAwait(false)`, structured logging.
+- `Services/AppUpdaterFactory` (or equivalent `Factories/` class): picks the service. Velopack when `UpdateManager.IsInstalled` on Windows/macOS/Linux; otherwise the GitHub release service (Android never constructs `UpdateManager`).
+- `Controls/UpdateBanner` + `ViewModels/UpdateBannerViewModel`: self-contained Avalonia control that owns its view model, runs the check once when attached to the visual tree, and stays collapsed unless an update exists. Primary button reads "Restart & update" or "Download" by mode; a dismiss button hides it. Apply failures show an error in the banner and leave the app running.
+- `ServiceRegistryExtensions` style entry point: `UpdaterBootstrap.Initialize()` wraps `VelopackApp.Build().Run()` (no-op on Android).
 
-- `Services/VelopackUpdateService` (internal sealed, `SelfUpdate`): wraps `UpdateManager(new GithubSource(repoUrl, null, false))`. `CheckForUpdateAsync` returns null when `!IsInstalled`.
-- `Program.Main` calls `VelopackApp.Build().Run()` before anything else.
-- Registration: the installed app uses `VelopackUpdateService`; an app that is not installed (IDE run, loose folder) uses `GitHubReleaseUpdateService`.
-- Velopack is referenced only here, so the shared UI library and Android do not depend on it.
+## Integration points in the existing app
 
-### SimpleSSH.Android
+1. `SimpleSSH.sln`: add the project.
+2. `SimpleSSH.Desktop.csproj` and `SimpleSSH.csproj` (shared UI) and `SimpleSSH.Android.csproj`: one `ProjectReference` to `SimpleSSH.Updater` each, as needed.
+3. `SimpleSSH.Desktop/Program.cs`: first line of `Main` calls `UpdaterBootstrap.Initialize()`.
+4. `SimpleSSH/Views/MainView.axaml`: one `<updater:UpdateBanner Grid.Row="1" VerticalAlignment="Top" />` overlaid on the content row. No row or layout changes.
 
-- Registers `GitHubReleaseUpdateService`.
-
-### SimpleSSH (UI library)
-
-- `MainViewModel` gains `IsUpdateAvailable`, `UpdateText`, `ApplyUpdateCommand` (self-update when `Mode` is `SelfUpdate`, otherwise opens `ReleaseUrl`) and `DismissUpdateCommand`.
-- The check runs once in the background after startup.
-- `MainView` shows a banner. The primary button reads "Restart & update" or "Download" by mode.
+No changes to `MainViewModel`, `AppCompositionRoot` or Core.
 
 ## Publishing
 
@@ -52,13 +45,8 @@ NativeAOT cannot cross-compile, so each OS builds and packs its own release:
 
 `scripts/publish.ps1` is written for PowerShell 7 so it runs on Windows, macOS and Linux. The existing macOS `.app` bundle target must be reconciled with `vpk pack`'s expected bundle layout; this is verified during implementation.
 
-## Error handling
-
-- Check failures (offline, rate limit, bad JSON) are swallowed and logged; no banner.
-- `ApplyAndRestartAsync` failures show an error in the banner and leave the app running.
-
 ## Testing
 
-- The repo has no test project. Add `SimpleSSH.Core.UnitTests` covering the release-tag comparison and `GitHubReleaseUpdateService` against a fake `HttpMessageHandler`, plus the `MainViewModel` update state with a fake `IAppUpdateService`.
+- New `SimpleSSH.Updater.UnitTests`: release-tag comparison, `GitHubReleaseUpdateService` against a fake `HttpMessageHandler`, `UpdateBannerViewModel` state with a fake `IAppUpdateService`, factory selection.
 - Verify by building the solution, running an AOT publish on Windows, running `vpk pack`, and installing and updating between two local versions.
 - macOS, Linux and Android pack/publish verification needs those OSes and is called out as unverified until run there.
