@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SimpleSSH\SimpleSSH.csproj" />
+    <ProjectReference Include="..\SimpleSSH.Updater\SimpleSSH.Updater.csproj" />
   </ItemGroup>
 
   <Target Name="CreateMacAppBundle" AfterTargets="Publish" Condition="$([MSBuild]::IsOSPlatform('OSX'))">
