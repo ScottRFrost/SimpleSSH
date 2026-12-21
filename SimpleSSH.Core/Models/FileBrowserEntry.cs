@@ -1,6 +1,16 @@
 namespace SimpleSSH.Core.Models;
 
 /// <summary>
+/// Sort field options for local and remote SFTP file browser panes.
+/// </summary>
+public enum FileBrowserSortField
+{
+    Name,
+    Extension,
+    ModifiedDate
+}
+
+/// <summary>
 /// Represents a file or folder item displayed in the local or remote SFTP pane.
 /// </summary>
 public sealed class FileBrowserEntry

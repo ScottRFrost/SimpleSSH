@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 using Renci.SshNet;
 using Renci.SshNet.Common;
@@ -15,6 +17,322 @@ public static class SftpTransferService
     public const string WindowsDrivesRoot = "__COMPUTER__";
 
     public const long DefaultMinSegmentBytes = 65536;
+
+    [SupportedOSPlatform("windows")]
+    private static class WindowsNativeMethods
+    {
+        public static readonly Guid DownloadsKnownFolderId = new("374DE290-123F-4565-9164-39C4925E467B");
+
+        [DllImport("shell32.dll", ExactSpelling = true)]
+        public static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+    }
+
+    public static string GetDefaultLocalDirectory()
+    {
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        string? downloads = null;
+        if (OperatingSystem.IsWindows())
+        {
+            downloads = TryGetWindowsDownloadsFolder(userProfile);
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            downloads = TryGetMacOsDownloadsFolder(userProfile);
+        }
+        else if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid())
+        {
+            downloads = TryGetLinuxDownloadsFolder(userProfile);
+        }
+
+        if (!string.IsNullOrWhiteSpace(downloads) && Directory.Exists(downloads))
+        {
+            return downloads;
+        }
+
+        if (!string.IsNullOrWhiteSpace(userProfile) && Directory.Exists(userProfile))
+        {
+            return userProfile;
+        }
+
+        var personal = Environment.GetFolderPath(Environment.SpecialFolder.Personal);
+        if (!string.IsNullOrWhiteSpace(personal) && Directory.Exists(personal))
+        {
+            return personal;
+        }
+
+        return Directory.GetCurrentDirectory();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string? TryGetWindowsDownloadsFolder(string? userProfile)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var folderId = WindowsNativeMethods.DownloadsKnownFolderId;
+        IntPtr ppszPath = IntPtr.Zero;
+        try
+        {
+            var hr = WindowsNativeMethods.SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out ppszPath);
+            if (hr == 0 && ppszPath != IntPtr.Zero)
+            {
+                var knownPath = Marshal.PtrToStringUni(ppszPath);
+                if (!string.IsNullOrWhiteSpace(knownPath) && Directory.Exists(knownPath))
+                {
+                    return knownPath;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to UserProfile\Downloads if shell32 lookup fails.
+        }
+        finally
+        {
+            if (ppszPath != IntPtr.Zero)
+            {
+                Marshal.FreeCoTaskMem(ppszPath);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            var fallback = Path.Combine(userProfile, "Downloads");
+            if (Directory.Exists(fallback))
+            {
+                return fallback;
+            }
+        }
+
+        return null;
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static string? TryGetMacOsDownloadsFolder(string? userProfile)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return null;
+        }
+
+        var home = !string.IsNullOrWhiteSpace(userProfile)
+            ? userProfile
+            : Environment.GetEnvironmentVariable("HOME");
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            return null;
+        }
+
+        var downloads = Path.Combine(home, "Downloads");
+        return Directory.Exists(downloads) ? downloads : null;
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static string? TryGetLinuxDownloadsFolder(string? userProfile)
+    {
+        if (!OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
+        {
+            return null;
+        }
+
+        var home = !string.IsNullOrWhiteSpace(userProfile)
+            ? userProfile
+            : Environment.GetEnvironmentVariable("HOME");
+
+        var xdgEnv = Environment.GetEnvironmentVariable("XDG_DOWNLOAD_DIR");
+        if (!string.IsNullOrWhiteSpace(xdgEnv))
+        {
+            var expanded = ExpandUnixHomePath(xdgEnv.Trim(), home);
+            if (!string.IsNullOrWhiteSpace(expanded) && Path.IsPathRooted(expanded) && Directory.Exists(expanded))
+            {
+                return expanded;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            try
+            {
+                var configHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+                if (string.IsNullOrWhiteSpace(configHome))
+                {
+                    configHome = Path.Combine(home, ".config");
+                }
+
+                var userDirsFile = Path.Combine(configHome, "user-dirs.dirs");
+                if (File.Exists(userDirsFile))
+                {
+                    var parsed = TryParseXdgDownloadDir(File.ReadLines(userDirsFile), home);
+                    if (!string.IsNullOrWhiteSpace(parsed) && Path.IsPathRooted(parsed) && Directory.Exists(parsed))
+                    {
+                        return parsed;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to ~/Downloads if reading XDG config fails.
+            }
+
+            var fallback = Path.Combine(home, "Downloads");
+            if (Directory.Exists(fallback))
+            {
+                return fallback;
+            }
+        }
+
+        return null;
+    }
+
+    public static string? TryParseXdgDownloadDir(IEnumerable<string> lines, string? homeDir)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        const string prefix = "XDG_DOWNLOAD_DIR=";
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line[0] == '#')
+            {
+                continue;
+            }
+
+            if (!line.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var value = line[prefix.Length..].Trim();
+            if (value.Length >= 2 &&
+                ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
+            {
+                value = value[1..^1];
+            }
+
+            value = value.Replace("\\\"", "\"", StringComparison.Ordinal)
+                         .Replace("\\\\", "\\", StringComparison.Ordinal);
+
+            var expanded = ExpandUnixHomePath(value, homeDir);
+            if (!string.IsNullOrWhiteSpace(expanded))
+            {
+                return expanded;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ExpandUnixHomePath(string value, string? homeDir)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(homeDir))
+        {
+            var cleanHome = homeDir.TrimEnd('/');
+            if (string.Equals(value, "$HOME", StringComparison.Ordinal) ||
+                string.Equals(value, "${HOME}", StringComparison.Ordinal) ||
+                string.Equals(value, "~", StringComparison.Ordinal))
+            {
+                return homeDir;
+            }
+
+            if (value.StartsWith("$HOME/", StringComparison.Ordinal))
+            {
+                return $"{cleanHome}/{value[6..]}";
+            }
+
+            if (value.StartsWith("${HOME}/", StringComparison.Ordinal))
+            {
+                return $"{cleanHome}/{value[8..]}";
+            }
+
+            if (value.StartsWith("~/", StringComparison.Ordinal))
+            {
+                return $"{cleanHome}/{value[2..]}";
+            }
+        }
+
+        return value;
+    }
+
+    public static string GetSortExtension(string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName))
+        {
+            return string.Empty;
+        }
+
+        var lastDot = fileName.LastIndexOf('.');
+        if (lastDot <= 0 || lastDot == fileName.Length - 1)
+        {
+            return string.Empty;
+        }
+
+        return fileName[(lastDot + 1)..];
+    }
+
+    public static List<FileBrowserEntry> SortEntries(
+        IEnumerable<FileBrowserEntry> entries,
+        FileBrowserSortField sortField,
+        bool descending)
+    {
+        var parentLinks = new List<FileBrowserEntry>();
+        var directories = new List<FileBrowserEntry>();
+        var files = new List<FileBrowserEntry>();
+
+        foreach (var entry in entries)
+        {
+            if (entry.IsParentLink)
+            {
+                parentLinks.Add(entry);
+            }
+            else if (entry.IsDirectory)
+            {
+                directories.Add(entry);
+            }
+            else
+            {
+                files.Add(entry);
+            }
+        }
+
+        IEnumerable<FileBrowserEntry> sortedDirs = sortField switch
+        {
+            FileBrowserSortField.ModifiedDate => descending
+                ? directories.OrderByDescending(d => d.LastModified).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                : directories.OrderBy(d => d.LastModified).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
+            _ => descending
+                ? directories.OrderByDescending(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                : directories.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+        };
+
+        IEnumerable<FileBrowserEntry> sortedFiles = sortField switch
+        {
+            FileBrowserSortField.Extension => descending
+                ? files.OrderByDescending(f => GetSortExtension(f.Name), StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                : files.OrderBy(f => GetSortExtension(f.Name), StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            FileBrowserSortField.ModifiedDate => descending
+                ? files.OrderByDescending(f => f.LastModified).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                : files.OrderBy(f => f.LastModified).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            _ => descending
+                ? files.OrderByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                : files.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+        };
+
+        var result = new List<FileBrowserEntry>(parentLinks.Count + directories.Count + files.Count);
+        result.AddRange(parentLinks);
+        result.AddRange(sortedDirs);
+        result.AddRange(sortedFiles);
+        return result;
+    }
 
     public readonly record struct ByteRangeSegment(int Index, long Offset, long Length);
 
@@ -271,7 +589,10 @@ public static class SftpTransferService
         return trimmed[..lastSlash];
     }
 
-    public static List<FileBrowserEntry> ListLocalDirectory(string path)
+    public static List<FileBrowserEntry> ListLocalDirectory(
+        string path,
+        FileBrowserSortField sortField = FileBrowserSortField.Name,
+        bool descending = false)
     {
         var entries = new List<FileBrowserEntry>();
 
@@ -316,11 +637,7 @@ public static class SftpTransferService
             });
         }
 
-        var dirs = dirInfo.EnumerateDirectories()
-            .Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var d in dirs)
+        foreach (var d in dirInfo.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
         {
             entries.Add(new FileBrowserEntry
             {
@@ -331,10 +648,7 @@ public static class SftpTransferService
             });
         }
 
-        var files = dirInfo.EnumerateFiles()
-            .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var f in files)
+        foreach (var f in dirInfo.EnumerateFiles())
         {
             entries.Add(new FileBrowserEntry
             {
@@ -346,13 +660,15 @@ public static class SftpTransferService
             });
         }
 
-        return entries;
+        return SortEntries(entries, sortField, descending);
     }
 
     public static async Task<List<FileBrowserEntry>> ListRemoteDirectoryAsync(
         SftpClient client,
         string remotePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FileBrowserSortField sortField = FileBrowserSortField.Name,
+        bool descending = false)
     {
         var items = new List<Renci.SshNet.Sftp.ISftpFile>();
         await foreach (var item in client.ListDirectoryAsync(remotePath, cancellationToken).ConfigureAwait(false))
@@ -376,36 +692,34 @@ public static class SftpTransferService
             });
         }
 
-        foreach (var item in items
-                     .Where(i => i.IsDirectory)
-                     .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var item in items)
         {
-            result.Add(new FileBrowserEntry
+            if (item.IsDirectory)
             {
-                Name = item.Name,
-                FullPath = item.FullName,
-                IsDirectory = true,
-                LastModified = item.LastWriteTimeUtc,
-                Permissions = FormatPermissions(item)
-            });
+                result.Add(new FileBrowserEntry
+                {
+                    Name = item.Name,
+                    FullPath = item.FullName,
+                    IsDirectory = true,
+                    LastModified = item.LastWriteTimeUtc,
+                    Permissions = FormatPermissions(item)
+                });
+            }
+            else
+            {
+                result.Add(new FileBrowserEntry
+                {
+                    Name = item.Name,
+                    FullPath = item.FullName,
+                    IsDirectory = false,
+                    SizeBytes = item.Length,
+                    LastModified = item.LastWriteTimeUtc,
+                    Permissions = FormatPermissions(item)
+                });
+            }
         }
 
-        foreach (var item in items
-                     .Where(i => !i.IsDirectory)
-                     .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase))
-        {
-            result.Add(new FileBrowserEntry
-            {
-                Name = item.Name,
-                FullPath = item.FullName,
-                IsDirectory = false,
-                SizeBytes = item.Length,
-                LastModified = item.LastWriteTimeUtc,
-                Permissions = FormatPermissions(item)
-            });
-        }
-
-        return result;
+        return SortEntries(result, sortField, descending);
     }
 
     public static ulong? TryComputeAvailableBytes(

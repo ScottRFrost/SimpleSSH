@@ -1205,14 +1205,14 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
 
     public async Task<(bool Success, string Error)> TogglePortForwardAsync(SshPortForwardRule rule)
     {
-        if (rule.IsActive && _connectionManager.IsPortForwardActive(rule.Id))
+        if ((rule.IsActive || rule.IsReconnecting) && _connectionManager.IsPortForwardTracked(rule.Id))
         {
             await _connectionManager.StopPortForwardAsync(rule);
             UpdateWindowTitle();
             return (true, string.Empty);
         }
 
-        if (rule.IsActive)
+        if (rule.IsActive || rule.IsReconnecting)
         {
             await _connectionManager.StopPortForwardAsync(rule);
         }
@@ -1514,7 +1514,9 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
                 rule.IsProfileConnected = connected;
 
                 var isRuleActive = connected && _connectionManager.IsPortForwardActive(rule.Id);
+                var isRuleReconnecting = !isRuleActive && _connectionManager.IsPortForwardReconnecting(rule.Id);
                 rule.IsActive = isRuleActive;
+                rule.IsReconnecting = isRuleReconnecting;
                 if (isRuleActive)
                 {
                     if (!string.Equals(rule.StatusText, "Active", StringComparison.Ordinal))
@@ -1524,7 +1526,13 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
                     activeRules ??= [];
                     activeRules.Add(rule);
                 }
-                else if (!rule.StatusText.StartsWith("Error:", StringComparison.Ordinal))
+                else if (isRuleReconnecting)
+                {
+                    rule.StatusText = "Reconnecting...";
+                }
+                else if (!rule.StatusText.StartsWith("Error:", StringComparison.Ordinal) &&
+                         !string.Equals(rule.StatusText, "Connecting...", StringComparison.Ordinal) &&
+                         !string.Equals(rule.StatusText, "Reconnecting...", StringComparison.Ordinal))
                 {
                     rule.StatusText = "Stopped";
                 }

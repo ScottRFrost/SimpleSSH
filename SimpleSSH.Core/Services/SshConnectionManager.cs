@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Renci.SshNet;
@@ -27,13 +28,31 @@ public sealed class SharedSshConnection
 
     public SshClient? Client { get; set; }
 
+    public SshConnectionProfile? LastProfile { get; set; }
+
     public int KeepAliveIntervalSeconds { get; set; } = AppSettings.DefaultKeepAliveIntervalSeconds;
 
     public string? CachedSessionPassword { get; set; }
 
+    public DateTimeOffset LastProbeUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public int ProbeInProgress;
+
+    public volatile bool IsReconnecting;
+
+    public int ReconnectInProgress;
+
+    public int ReconnectAttemptCount { get; set; }
+
+    public DateTimeOffset NextReconnectAttemptUtc { get; set; }
+
+    public CancellationTokenSource? ReconnectCts { get; set; }
+
     public HashSet<Guid> ActiveTerminalIds { get; } = [];
 
     public Dictionary<Guid, (ForwardedPort Port, SshPortForwardRule Rule)> ActivePortForwards { get; } = [];
+
+    public Dictionary<Guid, SshPortForwardRule> PendingReconnectPortForwards { get; } = [];
 
     public bool IsConnected => Client?.IsConnected ?? false;
 
@@ -43,14 +62,22 @@ public sealed class SharedSshConnection
         {
             lock (SyncRoot)
             {
-                return ActiveTerminalIds.Count + ActivePortForwards.Count;
+                return ActiveTerminalIds.Count + ActivePortForwards.Count + PendingReconnectPortForwards.Count;
             }
         }
     }
 
     public event EventHandler<string>? ConnectionLost;
 
+    public event EventHandler<string>? ConnectionReconnecting;
+
+    public event EventHandler? ConnectionReconnected;
+
     internal void RaiseConnectionLost(string reason) => ConnectionLost?.Invoke(this, reason);
+
+    internal void RaiseConnectionReconnecting(string reason) => ConnectionReconnecting?.Invoke(this, reason);
+
+    internal void RaiseConnectionReconnected() => ConnectionReconnected?.Invoke(this, EventArgs.Empty);
 }
 
 public sealed class HostKeyDiscoveredEventArgs(
@@ -79,7 +106,18 @@ public sealed class SshConnectionManager : IDisposable
 {
     public const int DefaultKeepAliveSeconds = AppSettings.DefaultKeepAliveIntervalSeconds;
     public const int MaxKeepAliveSeconds = 3600;
+    public static readonly TimeSpan ActiveProbeInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ActiveProbeTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SleepResumeWallClockThreshold = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan HealthCheckInterval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan[] ReconnectBackoffDelays =
+    [
+        TimeSpan.FromSeconds(3),
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(10),
+        TimeSpan.FromSeconds(15),
+        TimeSpan.FromSeconds(30)
+    ];
 
     private readonly IInteractiveAuthPrompter _promptService;
     private readonly IUiDispatcher _uiDispatcher;
@@ -88,6 +126,7 @@ public sealed class SshConnectionManager : IDisposable
     private readonly object _poolLock = new();
     private readonly Dictionary<string, SharedSshConnection> _connections = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _healthTimer;
+    private DateTimeOffset _lastHealthTickUtc = DateTimeOffset.UtcNow;
     private bool _healthTimerRunning;
     private int _healthCheckInProgress;
     private volatile bool _disposed;
@@ -331,6 +370,76 @@ public sealed class SshConnectionManager : IDisposable
         return false;
     }
 
+    public bool IsPortForwardReconnecting(Guid ruleId)
+    {
+        lock (_poolLock)
+        {
+            foreach (var conn in _connections.Values)
+            {
+                lock (conn.SyncRoot)
+                {
+                    if (conn.PendingReconnectPortForwards.ContainsKey(ruleId))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public bool IsPortForwardTracked(Guid ruleId) =>
+        IsPortForwardActive(ruleId) || IsPortForwardReconnecting(ruleId);
+
+    public void NotifyConnectionSuspectedDead(SharedSshConnection conn, string reason)
+    {
+        if (_disposed || conn.IsReconnecting)
+        {
+            return;
+        }
+
+        var failedClient = conn.Client;
+        _ = Task.Run(() => TriggerSilentReconnectAsync(conn, failedClient, reason));
+    }
+
+    public async Task<ShellStream> ReopenTerminalStreamAsync(
+        SharedSshConnection conn,
+        SshConnectionProfile profile,
+        Guid terminalId,
+        CancellationToken cancellationToken)
+    {
+        await conn.ConnectLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (conn.SyncRoot)
+            {
+                if (!conn.ActiveTerminalIds.Contains(terminalId))
+                {
+                    throw new OperationCanceledException("Terminal lease is no longer active.");
+                }
+            }
+
+            if (conn.Client is null || !conn.Client.IsConnected)
+            {
+                throw new SshConnectionException("SSH connection is not active.");
+            }
+
+            var termName = string.IsNullOrWhiteSpace(profile.TerminalName) ? "xterm-256color" : profile.TerminalName;
+            var cols = (uint)Math.Clamp(profile.Columns, 20, 500);
+            var rows = (uint)Math.Clamp(profile.Rows, 5, 200);
+            var widthPx = (uint)Math.Clamp(profile.TerminalWidthPixels, 100, 7680);
+            var heightPx = (uint)Math.Clamp(profile.TerminalHeightPixels, 100, 4320);
+            var bufferSize = Math.Clamp(profile.ShellBufferSize, 512, 65536);
+
+            return conn.Client.CreateShellStream(termName, cols, rows, widthPx, heightPx, bufferSize);
+        }
+        finally
+        {
+            conn.ConnectLock.Release();
+        }
+    }
+
     public string? GetCachedSessionPassword(string? connectionKey)
     {
         if (string.IsNullOrWhiteSpace(connectionKey))
@@ -411,7 +520,9 @@ public sealed class SshConnectionManager : IDisposable
                 lock (conn.SyncRoot)
                 {
                     conn.ActiveTerminalIds.Remove(terminalId);
-                    shouldCleanup = conn.ActiveTerminalIds.Count == 0 && conn.ActivePortForwards.Count == 0;
+                    shouldCleanup = conn.ActiveTerminalIds.Count == 0 &&
+                                    conn.ActivePortForwards.Count == 0 &&
+                                    conn.PendingReconnectPortForwards.Count == 0;
                 }
 
                 if (shouldCleanup)
@@ -505,6 +616,7 @@ public sealed class SshConnectionManager : IDisposable
             int remainingTerminals;
             int remainingForwards;
             bool shouldTearDown;
+            CancellationTokenSource? reconnectCts = null;
 
             lock (_poolLock)
             {
@@ -512,17 +624,21 @@ public sealed class SshConnectionManager : IDisposable
                 {
                     conn.ActiveTerminalIds.Remove(terminalId);
                     remainingTerminals = conn.ActiveTerminalIds.Count;
-                    remainingForwards = conn.ActivePortForwards.Count;
+                    remainingForwards = conn.ActivePortForwards.Count + conn.PendingReconnectPortForwards.Count;
                     shouldTearDown = remainingTerminals == 0 && remainingForwards == 0;
                     if (shouldTearDown)
                     {
                         _connections.Remove(conn.Key);
+                        conn.IsReconnecting = false;
+                        reconnectCts = conn.ReconnectCts;
+                        conn.ReconnectCts = null;
                     }
                 }
             }
 
             if (shouldTearDown)
             {
+                CancelAndDisposeCts(reconnectCts);
                 lock (_poolLock)
                 {
                     EnsureHealthTimerStateLocked();
@@ -655,6 +771,7 @@ public sealed class SshConnectionManager : IDisposable
 
             lock (conn.SyncRoot)
             {
+                conn.PendingReconnectPortForwards.Remove(rule.Id);
                 conn.ActivePortForwards[rule.Id] = (forwardedPort, rule);
             }
 
@@ -665,6 +782,7 @@ public sealed class SshConnectionManager : IDisposable
 
             await _uiDispatcher.InvokeAsync(() =>
             {
+                rule.IsReconnecting = false;
                 rule.IsProfileConnected = true;
                 rule.IsActive = forwardedPort.IsStarted;
                 rule.StatusText = forwardedPort.IsStarted ? "Active" : "Stopped";
@@ -682,6 +800,7 @@ public sealed class SshConnectionManager : IDisposable
 
             await _uiDispatcher.InvokeAsync(() =>
             {
+                rule.IsReconnecting = false;
                 rule.IsActive = false;
                 rule.StatusText = $"Error: {ex.Message}";
             }).ConfigureAwait(false);
@@ -701,6 +820,7 @@ public sealed class SshConnectionManager : IDisposable
         {
             SharedSshConnection? ownerConn = null;
             ForwardedPort? stoppedPort = null;
+            var wasPendingReconnect = false;
 
             lock (_poolLock)
             {
@@ -715,44 +835,61 @@ public sealed class SshConnectionManager : IDisposable
                             conn.ActivePortForwards.Remove(rule.Id);
                             break;
                         }
+
+                        if (conn.PendingReconnectPortForwards.Remove(rule.Id))
+                        {
+                            ownerConn = conn;
+                            wasPendingReconnect = true;
+                            break;
+                        }
                     }
                 }
             }
 
-            if (stoppedPort is null || ownerConn is null)
+            if ((stoppedPort is null && !wasPendingReconnect) || ownerConn is null)
             {
                 return (false, false);
             }
 
-            try
+            if (stoppedPort is not null)
             {
-                if (stoppedPort.IsStarted)
+                try
                 {
-                    stoppedPort.Stop();
+                    if (stoppedPort.IsStarted)
+                    {
+                        stoppedPort.Stop();
+                    }
+                    ownerConn.Client?.RemoveForwardedPort(stoppedPort);
+                    stoppedPort.Dispose();
                 }
-                ownerConn.Client?.RemoveForwardedPort(stoppedPort);
-                stoppedPort.Dispose();
-            }
-            catch
-            {
-                // Ignore teardown errors when stopping a port forward.
+                catch
+                {
+                    // Ignore teardown errors when stopping a port forward.
+                }
             }
 
             bool shouldTearDown;
+            CancellationTokenSource? reconnectCts = null;
             lock (_poolLock)
             {
                 lock (ownerConn.SyncRoot)
                 {
-                    shouldTearDown = ownerConn.ActiveTerminalIds.Count == 0 && ownerConn.ActivePortForwards.Count == 0;
+                    shouldTearDown = ownerConn.ActiveTerminalIds.Count == 0 &&
+                                     ownerConn.ActivePortForwards.Count == 0 &&
+                                     ownerConn.PendingReconnectPortForwards.Count == 0;
                     if (shouldTearDown)
                     {
                         _connections.Remove(ownerConn.Key);
+                        ownerConn.IsReconnecting = false;
+                        reconnectCts = ownerConn.ReconnectCts;
+                        ownerConn.ReconnectCts = null;
                     }
                 }
             }
 
             if (shouldTearDown)
             {
+                CancelAndDisposeCts(reconnectCts);
                 lock (_poolLock)
                 {
                     EnsureHealthTimerStateLocked();
@@ -765,6 +902,7 @@ public sealed class SshConnectionManager : IDisposable
 
         await _uiDispatcher.InvokeAsync(() =>
         {
+            rule.IsReconnecting = false;
             rule.IsActive = false;
             rule.StatusText = "Stopped";
             if (hadPort)
@@ -792,12 +930,21 @@ public sealed class SshConnectionManager : IDisposable
         foreach (var conn in snapshot)
         {
             List<(ForwardedPort Port, SshPortForwardRule Rule)> forwards;
+            List<SshPortForwardRule> pendingRules;
+            CancellationTokenSource? reconnectCts;
             lock (conn.SyncRoot)
             {
                 forwards = conn.ActivePortForwards.Values.ToList();
                 conn.ActivePortForwards.Clear();
+                pendingRules = conn.PendingReconnectPortForwards.Values.ToList();
+                conn.PendingReconnectPortForwards.Clear();
                 conn.ActiveTerminalIds.Clear();
+                conn.IsReconnecting = false;
+                reconnectCts = conn.ReconnectCts;
+                conn.ReconnectCts = null;
             }
+
+            CancelAndDisposeCts(reconnectCts);
 
             foreach (var (port, rule) in forwards)
             {
@@ -811,6 +958,15 @@ public sealed class SshConnectionManager : IDisposable
                 }
                 catch { }
 
+                rule.IsReconnecting = false;
+                rule.IsActive = false;
+                rule.IsProfileConnected = false;
+                rule.StatusText = "Stopped";
+            }
+
+            foreach (var rule in pendingRules)
+            {
+                rule.IsReconnecting = false;
                 rule.IsActive = false;
                 rule.IsProfileConnected = false;
                 rule.StatusText = "Stopped";
@@ -856,6 +1012,11 @@ public sealed class SshConnectionManager : IDisposable
 
     private void OnForwardedPortClosing(SharedSshConnection conn, SshPortForwardRule rule, ForwardedPort port)
     {
+        if (conn.IsReconnecting)
+        {
+            return;
+        }
+
         bool isTracked;
         lock (conn.SyncRoot)
         {
@@ -870,30 +1031,45 @@ public sealed class SshConnectionManager : IDisposable
         }
 
         // Dispatch onto the thread pool so we never block SSH.NET's Session listener thread.
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
+            if (conn.IsReconnecting)
+            {
+                return;
+            }
+
             if (!conn.IsConnected)
             {
-                HandleConnectionError(conn, "SSH connection closed by remote host.");
+                await TriggerSilentReconnectAsync(conn, conn.Client, "SSH connection closed by remote host.").ConfigureAwait(false);
             }
             else
             {
-                HandleUnexpectedPortStop(conn, rule, port, "Stopped");
+                await RestartSinglePortForwardAsync(conn, rule, port).ConfigureAwait(false);
             }
         });
     }
 
     private void OnForwardedPortException(SharedSshConnection conn, SshPortForwardRule rule, ForwardedPort port, Exception exception)
     {
-        _ = Task.Run(() =>
+        if (conn.IsReconnecting)
         {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            if (conn.IsReconnecting)
+            {
+                return;
+            }
+
             if (!conn.IsConnected)
             {
-                HandleConnectionError(conn, exception.Message);
+                await TriggerSilentReconnectAsync(conn, conn.Client, exception.Message).ConfigureAwait(false);
             }
             else if (!port.IsStarted)
             {
-                HandleUnexpectedPortStop(conn, rule, port, $"Error: {exception.Message}");
+                await RestartSinglePortForwardAsync(conn, rule, port).ConfigureAwait(false);
             }
             else
             {
@@ -924,7 +1100,9 @@ public sealed class SshConnectionManager : IDisposable
                 }
 
                 conn.ActivePortForwards.Remove(rule.Id);
-                shouldTearDown = conn.ActiveTerminalIds.Count == 0 && conn.ActivePortForwards.Count == 0;
+                shouldTearDown = conn.ActiveTerminalIds.Count == 0 &&
+                                 conn.ActivePortForwards.Count == 0 &&
+                                 conn.PendingReconnectPortForwards.Count == 0;
                 if (shouldTearDown)
                 {
                     if (_connections.TryGetValue(conn.Key, out var pooled) && ReferenceEquals(pooled, conn))
@@ -977,6 +1155,11 @@ public sealed class SshConnectionManager : IDisposable
         }
 
         _healthTimerRunning = shouldRun;
+        if (shouldRun)
+        {
+            _lastHealthTickUtc = DateTimeOffset.UtcNow;
+        }
+
         try
         {
             _healthTimer.Change(
@@ -998,6 +1181,11 @@ public sealed class SshConnectionManager : IDisposable
 
         try
         {
+            var nowUtc = DateTimeOffset.UtcNow;
+            var wallElapsed = nowUtc - _lastHealthTickUtc;
+            _lastHealthTickUtc = nowUtc;
+            var systemResumed = wallElapsed >= SleepResumeWallClockThreshold;
+
             List<SharedSshConnection> snapshot;
             lock (_poolLock)
             {
@@ -1017,6 +1205,16 @@ public sealed class SshConnectionManager : IDisposable
                     return;
                 }
 
+                if (conn.IsReconnecting)
+                {
+                    if (systemResumed || nowUtc >= conn.NextReconnectAttemptUtc)
+                    {
+                        var targetConn = conn;
+                        _ = Task.Run(() => ExecuteSilentReconnectAttemptAsync(targetConn, "Retrying connection..."));
+                    }
+                    continue;
+                }
+
                 // Skip connections currently in Connect/StartPortForward/Reconnect.
                 if (conn.ConnectLock.CurrentCount == 0)
                 {
@@ -1025,20 +1223,22 @@ public sealed class SshConnectionManager : IDisposable
 
                 SshClient? client;
                 int expectedKeepAlive;
+                DateTimeOffset lastProbeUtc;
                 lock (conn.SyncRoot)
                 {
                     client = conn.Client;
                     expectedKeepAlive = conn.KeepAliveIntervalSeconds;
+                    lastProbeUtc = conn.LastProbeUtc;
                 }
 
-                if (client is null)
+                if (client is null || !client.IsConnected)
                 {
-                    continue;
-                }
-
-                if (!client.IsConnected)
-                {
-                    HandleConnectionError(conn, "SSH connection was closed.");
+                    if (conn.TotalLeases > 0)
+                    {
+                        var targetConn = conn;
+                        var failedClient = client;
+                        _ = Task.Run(() => TriggerSilentReconnectAsync(targetConn, failedClient, "SSH connection was closed."));
+                    }
                     continue;
                 }
 
@@ -1054,25 +1254,11 @@ public sealed class SshConnectionManager : IDisposable
                     // Ignore races with concurrent disconnect.
                 }
 
-                List<(ForwardedPort Port, SshPortForwardRule Rule)>? stoppedForwards = null;
-                lock (conn.SyncRoot)
+                if (systemResumed || (nowUtc - lastProbeUtc >= ActiveProbeInterval))
                 {
-                    foreach (var entry in conn.ActivePortForwards.Values)
-                    {
-                        if (!entry.Port.IsStarted)
-                        {
-                            stoppedForwards ??= [];
-                            stoppedForwards.Add(entry);
-                        }
-                    }
-                }
-
-                if (stoppedForwards is not null)
-                {
-                    foreach (var (port, rule) in stoppedForwards)
-                    {
-                        HandleUnexpectedPortStop(conn, rule, port, "Stopped");
-                    }
+                    var targetConn = conn;
+                    var targetClient = client;
+                    _ = Task.Run(() => ProbeAndRecoverConnectionAsync(targetConn, targetClient));
                 }
             }
         }
@@ -1082,6 +1268,570 @@ public sealed class SshConnectionManager : IDisposable
         }
     }
 
+    private async Task ProbeAndRecoverConnectionAsync(SharedSshConnection conn, SshClient expectedClient)
+    {
+        if (_disposed || Interlocked.CompareExchange(ref conn.ProbeInProgress, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_disposed || conn.IsReconnecting || !ReferenceEquals(conn.Client, expectedClient))
+            {
+                return;
+            }
+
+            if (!expectedClient.IsConnected)
+            {
+                await TriggerSilentReconnectAsync(conn, expectedClient, "SSH connection was closed.").ConfigureAwait(false);
+                return;
+            }
+
+            // 1. Send protocol-level null/ignore keep-alive packet immediately before the round-trip probe.
+            try
+            {
+#pragma warning disable CS0618
+                expectedClient.SendKeepAlive();
+#pragma warning restore CS0618
+            }
+            catch (Exception ex)
+            {
+                await TriggerSilentReconnectAsync(conn, expectedClient, $"Keep-alive packet failed: {ex.Message}").ConfigureAwait(false);
+                return;
+            }
+
+            // 2. Send round-trip no-op probe to detect half-open post-sleep/hibernate sockets.
+            var (alive, failReason) = await ProbeSshRoundTripAsync(expectedClient, ActiveProbeTimeout).ConfigureAwait(false);
+            if (!alive)
+            {
+                await TriggerSilentReconnectAsync(conn, expectedClient, failReason).ConfigureAwait(false);
+                return;
+            }
+
+            if (_disposed || conn.IsReconnecting || !ReferenceEquals(conn.Client, expectedClient))
+            {
+                return;
+            }
+
+            lock (conn.SyncRoot)
+            {
+                conn.LastProbeUtc = DateTimeOffset.UtcNow;
+            }
+
+            // 3. Verify all active port forwards are still started and attached to the client.
+            List<(ForwardedPort Port, SshPortForwardRule Rule)>? forwardsToRestart = null;
+            HashSet<ForwardedPort>? attachedPorts = null;
+            try
+            {
+                attachedPorts = expectedClient.ForwardedPorts.ToHashSet();
+            }
+            catch
+            {
+                // Ignore if client transitioned concurrently.
+            }
+
+            lock (conn.SyncRoot)
+            {
+                foreach (var entry in conn.ActivePortForwards.Values)
+                {
+                    var isAttached = attachedPorts is null || attachedPorts.Contains(entry.Port);
+                    if (!entry.Port.IsStarted || !isAttached)
+                    {
+                        forwardsToRestart ??= [];
+                        forwardsToRestart.Add(entry);
+                    }
+                }
+            }
+
+            if (forwardsToRestart is not null)
+            {
+                foreach (var (port, rule) in forwardsToRestart)
+                {
+                    if (_disposed || conn.IsReconnecting || !ReferenceEquals(conn.Client, expectedClient))
+                    {
+                        return;
+                    }
+
+                    await RestartSinglePortForwardAsync(conn, rule, port).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref conn.ProbeInProgress, 0);
+        }
+    }
+
+    private static async Task<(bool Alive, string FailureReason)> ProbeSshRoundTripAsync(SshClient client, TimeSpan timeout)
+    {
+        try
+        {
+            if (!client.IsConnected)
+            {
+                return (false, "SSH connection is no longer connected.");
+            }
+
+            using var probeCts = new CancellationTokenSource(timeout);
+            using var cmd = client.CreateCommand(":");
+            cmd.CommandTimeout = timeout;
+
+            var execTask = Task.Run(() => cmd.ExecuteAsync(probeCts.Token));
+            _ = execTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
+            var completed = await Task.WhenAny(execTask, Task.Delay(timeout)).ConfigureAwait(false);
+            if (completed != execTask)
+            {
+                try { probeCts.Cancel(); } catch { }
+                return (false, "SSH keep-alive probe timed out.");
+            }
+
+            await execTask.ConfigureAwait(false);
+            return client.IsConnected
+                ? (true, string.Empty)
+                : (false, "SSH connection closed during keep-alive probe.");
+        }
+        catch (Exception ex) when (ex is SshConnectionException or SshOperationTimeoutException or SocketException or IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            return (false, string.IsNullOrWhiteSpace(ex.Message) ? "SSH keep-alive probe failed." : ex.Message);
+        }
+        catch (SshException ex)
+        {
+            // A non-connection SshException (e.g. server rejected exec on a restricted forward-only account)
+            // still proves the server replied over the live transport.
+            return client.IsConnected
+                ? (true, string.Empty)
+                : (false, string.IsNullOrWhiteSpace(ex.Message) ? "SSH keep-alive probe failed." : ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return client.IsConnected
+                ? (true, string.Empty)
+                : (false, ex.Message);
+        }
+    }
+
+    private async Task RestartSinglePortForwardAsync(SharedSshConnection conn, SshPortForwardRule rule, ForwardedPort deadPort)
+    {
+        await conn.ConnectLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed || conn.IsReconnecting)
+            {
+                return;
+            }
+
+            bool isTracked;
+            lock (conn.SyncRoot)
+            {
+                isTracked = conn.ActivePortForwards.TryGetValue(rule.Id, out var current) &&
+                            ReferenceEquals(current.Port, deadPort);
+            }
+
+            if (!isTracked)
+            {
+                return;
+            }
+
+            var client = conn.Client;
+            if (client is null || !client.IsConnected)
+            {
+                conn.ConnectLock.Release();
+                try
+                {
+                    await TriggerSilentReconnectAsync(conn, client, "SSH connection lost while checking port forward.").ConfigureAwait(false);
+                }
+                finally
+                {
+                    await conn.ConnectLock.WaitAsync().ConfigureAwait(false);
+                }
+                return;
+            }
+
+            try
+            {
+                if (deadPort.IsStarted)
+                {
+                    deadPort.Stop();
+                }
+            }
+            catch { }
+            try { client.RemoveForwardedPort(deadPort); } catch { }
+            try { deadPort.Dispose(); } catch { }
+
+            var boundHost = string.IsNullOrWhiteSpace(rule.BoundHost) ? "127.0.0.1" : rule.BoundHost.Trim();
+            var targetHost = string.IsNullOrWhiteSpace(rule.TargetHost) ? "127.0.0.1" : rule.TargetHost.Trim();
+            var boundPort = (uint)Math.Clamp(rule.BoundPort, 1, 65535);
+            var targetPort = (uint)Math.Clamp(rule.TargetPort, 1, 65535);
+
+            var replacement = CreateConfiguredForwardedPort(conn, rule, boundHost, boundPort, targetHost, targetPort);
+            try
+            {
+                client.AddForwardedPort(replacement);
+                replacement.Start();
+
+                lock (conn.SyncRoot)
+                {
+                    conn.ActivePortForwards[rule.Id] = (replacement, rule);
+                }
+
+                _uiDispatcher.Post(() =>
+                {
+                    rule.IsReconnecting = false;
+                    rule.IsProfileConnected = true;
+                    rule.IsActive = replacement.IsStarted;
+                    rule.StatusText = replacement.IsStarted ? "Active" : "Stopped";
+                });
+                PoolStateChanged?.Invoke(this, EventArgs.Empty);
+            }
+            catch (Exception ex) when (!client.IsConnected || ex is SshConnectionException or SshOperationTimeoutException or SocketException or IOException or ObjectDisposedException)
+            {
+                try { client.RemoveForwardedPort(replacement); } catch { }
+                try { replacement.Dispose(); } catch { }
+
+                conn.ConnectLock.Release();
+                try
+                {
+                    await TriggerSilentReconnectAsync(conn, client, ex.Message).ConfigureAwait(false);
+                }
+                finally
+                {
+                    await conn.ConnectLock.WaitAsync().ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                try { client.RemoveForwardedPort(replacement); } catch { }
+                try { replacement.Dispose(); } catch { }
+
+                HandleUnexpectedPortStop(conn, rule, deadPort, $"Error: {ex.Message}");
+            }
+        }
+        finally
+        {
+            conn.ConnectLock.Release();
+        }
+    }
+
+    private async Task TriggerSilentReconnectAsync(SharedSshConnection conn, SshClient? failedClient, string reason)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var shouldAttemptNow = false;
+        var shouldFallbackError = false;
+        List<SshPortForwardRule>? pendingRulesForUi = null;
+
+        await conn.ConnectLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (conn.TotalLeases == 0)
+            {
+                RemoveAndDisposeConnection(conn);
+                return;
+            }
+
+            if (conn.IsReconnecting)
+            {
+                return;
+            }
+
+            // Another reconnect already replaced the failed client with a live one.
+            if (failedClient is not null && conn.Client is not null && !ReferenceEquals(conn.Client, failedClient))
+            {
+                return;
+            }
+
+            if (conn.LastProfile is null)
+            {
+                shouldFallbackError = true;
+            }
+            else
+            {
+                List<ForwardedPort> deadPorts;
+                lock (conn.SyncRoot)
+                {
+                    conn.IsReconnecting = true;
+                    conn.ReconnectAttemptCount = 0;
+                    conn.NextReconnectAttemptUtc = DateTimeOffset.UtcNow;
+                    conn.ReconnectCts ??= new CancellationTokenSource();
+
+                    deadPorts = new List<ForwardedPort>(conn.ActivePortForwards.Count);
+                    foreach (var (ruleId, entry) in conn.ActivePortForwards)
+                    {
+                        deadPorts.Add(entry.Port);
+                        conn.PendingReconnectPortForwards[ruleId] = entry.Rule;
+                    }
+                    conn.ActivePortForwards.Clear();
+                    pendingRulesForUi = conn.PendingReconnectPortForwards.Values.ToList();
+                }
+
+                // Notify terminal sessions BEFORE disposing client so they detach dead streams without releasing leases.
+                conn.RaiseConnectionReconnecting(reason);
+
+                foreach (var port in deadPorts)
+                {
+                    try
+                    {
+                        if (port.IsStarted)
+                        {
+                            port.Stop();
+                        }
+                    }
+                    catch { }
+                    try { conn.Client?.RemoveForwardedPort(port); } catch { }
+                    try { port.Dispose(); } catch { }
+                }
+
+                DisposeClient(conn, preserveCachedPassword: true);
+
+                lock (_poolLock)
+                {
+                    EnsureHealthTimerStateLocked();
+                }
+
+                shouldAttemptNow = true;
+            }
+        }
+        finally
+        {
+            conn.ConnectLock.Release();
+        }
+
+        if (shouldFallbackError)
+        {
+            HandleConnectionError(conn, reason);
+            return;
+        }
+
+        if (pendingRulesForUi is { Count: > 0 })
+        {
+            var uiRules = pendingRulesForUi;
+            _uiDispatcher.Post(() =>
+            {
+                foreach (var rule in uiRules)
+                {
+                    rule.IsActive = false;
+                    rule.IsProfileConnected = false;
+                    rule.IsReconnecting = true;
+                    rule.StatusText = "Reconnecting...";
+                }
+            });
+        }
+
+        PoolStateChanged?.Invoke(this, EventArgs.Empty);
+
+        if (shouldAttemptNow)
+        {
+            await ExecuteSilentReconnectAttemptAsync(conn, reason).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ExecuteSilentReconnectAttemptAsync(SharedSshConnection conn, string reason)
+    {
+        if (_disposed || !conn.IsReconnecting || Interlocked.CompareExchange(ref conn.ReconnectInProgress, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            string? authFailureMessage = null;
+            var reconnected = false;
+            List<(SshPortForwardRule Rule, bool Started, string Status)>? forwardResults = null;
+
+            await conn.ConnectLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_disposed || !conn.IsReconnecting)
+                {
+                    return;
+                }
+
+                if (conn.TotalLeases == 0)
+                {
+                    CancellationTokenSource? ctsToDispose;
+                    lock (conn.SyncRoot)
+                    {
+                        conn.IsReconnecting = false;
+                        ctsToDispose = conn.ReconnectCts;
+                        conn.ReconnectCts = null;
+                    }
+                    CancelAndDisposeCts(ctsToDispose);
+                    RemoveAndDisposeConnection(conn);
+                    return;
+                }
+
+                var baseProfile = conn.LastProfile;
+                if (baseProfile is null)
+                {
+                    authFailureMessage = reason;
+                }
+                else
+                {
+                    var reconnectProfile = baseProfile.Clone();
+                    if (string.IsNullOrEmpty(reconnectProfile.SavedPassword) && !string.IsNullOrEmpty(conn.CachedSessionPassword))
+                    {
+                        reconnectProfile.SavedPassword = conn.CachedSessionPassword;
+                    }
+                    reconnectProfile.TimeoutSeconds = Math.Clamp(Math.Min(reconnectProfile.TimeoutSeconds, 15), 1, 15);
+
+                    var reconnectToken = conn.ReconnectCts?.Token ?? CancellationToken.None;
+                    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(reconnectToken);
+                    linkedCts.CancelAfter(TimeSpan.FromSeconds(20));
+
+                    try
+                    {
+                        await EnsureConnectedLockedAsync(
+                            conn,
+                            reconnectProfile,
+                            logCallback: null,
+                            promptCallback: static (_, _) => Task.FromResult<string?>(null),
+                            linkedCts.Token).ConfigureAwait(false);
+
+                        if (conn.Client is not { IsConnected: true } newClient)
+                        {
+                            throw new SshConnectionException("SSH reconnection did not complete.");
+                        }
+
+                        List<SshPortForwardRule> rulesToRestore;
+                        lock (conn.SyncRoot)
+                        {
+                            rulesToRestore = conn.PendingReconnectPortForwards.Values.ToList();
+                            conn.PendingReconnectPortForwards.Clear();
+                        }
+
+                        if (rulesToRestore.Count > 0)
+                        {
+                            forwardResults = new List<(SshPortForwardRule, bool, string)>(rulesToRestore.Count);
+                            foreach (var rule in rulesToRestore)
+                            {
+                                var boundHost = string.IsNullOrWhiteSpace(rule.BoundHost) ? "127.0.0.1" : rule.BoundHost.Trim();
+                                var targetHost = string.IsNullOrWhiteSpace(rule.TargetHost) ? "127.0.0.1" : rule.TargetHost.Trim();
+                                var boundPort = (uint)Math.Clamp(rule.BoundPort, 1, 65535);
+                                var targetPort = (uint)Math.Clamp(rule.TargetPort, 1, 65535);
+
+                                var forwardedPort = CreateConfiguredForwardedPort(conn, rule, boundHost, boundPort, targetHost, targetPort);
+                                try
+                                {
+                                    newClient.AddForwardedPort(forwardedPort);
+                                    forwardedPort.Start();
+                                    lock (conn.SyncRoot)
+                                    {
+                                        conn.ActivePortForwards[rule.Id] = (forwardedPort, rule);
+                                    }
+                                    forwardResults.Add((rule, forwardedPort.IsStarted, forwardedPort.IsStarted ? "Active" : "Stopped"));
+                                }
+                                catch (Exception ex)
+                                {
+                                    try { newClient.RemoveForwardedPort(forwardedPort); } catch { }
+                                    try { forwardedPort.Dispose(); } catch { }
+                                    forwardResults.Add((rule, false, $"Error: {ex.Message}"));
+                                }
+                            }
+                        }
+
+                        CancellationTokenSource? oldCts;
+                        lock (conn.SyncRoot)
+                        {
+                            conn.IsReconnecting = false;
+                            conn.ReconnectAttemptCount = 0;
+                            conn.LastProbeUtc = DateTimeOffset.UtcNow;
+                            oldCts = conn.ReconnectCts;
+                            conn.ReconnectCts = null;
+                        }
+                        CancelAndDisposeCts(oldCts);
+                        reconnected = true;
+                    }
+                    catch (SshAuthenticationException ex)
+                    {
+                        CancellationTokenSource? oldCts;
+                        lock (conn.SyncRoot)
+                        {
+                            conn.IsReconnecting = false;
+                            oldCts = conn.ReconnectCts;
+                            conn.ReconnectCts = null;
+                        }
+                        CancelAndDisposeCts(oldCts);
+                        authFailureMessage = ex.Message;
+                    }
+                    catch (OperationCanceledException) when (reconnectToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch
+                    {
+                        lock (conn.SyncRoot)
+                        {
+                            var attempt = conn.ReconnectAttemptCount++;
+                            var delay = ReconnectBackoffDelays[Math.Min(attempt, ReconnectBackoffDelays.Length - 1)];
+                            conn.NextReconnectAttemptUtc = DateTimeOffset.UtcNow + delay;
+                            conn.IsReconnecting = true;
+                        }
+
+                        lock (_poolLock)
+                        {
+                            EnsureHealthTimerStateLocked();
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                conn.ConnectLock.Release();
+            }
+
+            if (authFailureMessage is not null)
+            {
+                HandleConnectionError(conn, authFailureMessage);
+                return;
+            }
+
+            if (reconnected)
+            {
+                if (forwardResults is { Count: > 0 })
+                {
+                    var results = forwardResults;
+                    _uiDispatcher.Post(() =>
+                    {
+                        foreach (var (rule, started, status) in results)
+                        {
+                            rule.IsReconnecting = false;
+                            rule.IsProfileConnected = true;
+                            rule.IsActive = started;
+                            rule.StatusText = status;
+                        }
+                    });
+                }
+
+                conn.RaiseConnectionReconnected();
+                PoolStateChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref conn.ReconnectInProgress, 0);
+        }
+    }
+
+    private static void CancelAndDisposeCts(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try { cts.Cancel(); } catch { }
+        try { cts.Dispose(); } catch { }
+    }
+
     private async Task EnsureConnectedLockedAsync(
         SharedSshConnection conn,
         SshConnectionProfile profile,
@@ -1089,7 +1839,7 @@ public sealed class SshConnectionManager : IDisposable
         Func<AuthPromptRequest, CancellationToken, Task<string?>>? promptCallback,
         CancellationToken cancellationToken)
     {
-        DisposeClient(conn);
+        DisposeClient(conn, preserveCachedPassword: true);
 
         var (connectionInfo, authCts, isCanceled, getCapturedPassword, getHostKeyBlob) = await PrepareConnectionInfoAsync(
             profile,
@@ -1117,7 +1867,15 @@ public sealed class SshConnectionManager : IDisposable
         }
 
         client.HostKeyReceived += (_, e) => OnHostKeyReceived(profile, CaptureHostKeyLog, e, getHostKeyBlob);
-        client.ErrorOccurred += (_, e) => HandleConnectionError(conn, e.Exception.Message);
+        client.ErrorOccurred += (_, e) =>
+        {
+            if (!ReferenceEquals(conn.Client, client) || conn.IsReconnecting)
+            {
+                return;
+            }
+
+            _ = Task.Run(() => TriggerSilentReconnectAsync(conn, client, e.Exception.Message));
+        };
 
         try
         {
@@ -1128,8 +1886,12 @@ public sealed class SshConnectionManager : IDisposable
             }
 
             conn.Client = client;
+            conn.LastProfile = profile.Clone();
             conn.KeepAliveIntervalSeconds = keepAliveSeconds;
-            conn.CachedSessionPassword = getCapturedPassword();
+            conn.CachedSessionPassword = getCapturedPassword() ?? conn.CachedSessionPassword;
+            conn.LastProbeUtc = DateTimeOffset.UtcNow;
+            conn.IsReconnecting = false;
+            conn.ReconnectAttemptCount = 0;
 
             lock (_poolLock)
             {
@@ -1150,7 +1912,10 @@ public sealed class SshConnectionManager : IDisposable
             }
             try { client.Dispose(); } catch { }
             conn.Client = null;
-            conn.CachedSessionPassword = null;
+            if (!conn.IsReconnecting)
+            {
+                conn.CachedSessionPassword = null;
+            }
             throw new SshAuthenticationException("Authentication canceled by user.");
         }
         catch
@@ -1161,7 +1926,10 @@ public sealed class SshConnectionManager : IDisposable
             }
             try { client.Dispose(); } catch { }
             conn.Client = null;
-            conn.CachedSessionPassword = null;
+            if (!conn.IsReconnecting)
+            {
+                conn.CachedSessionPassword = null;
+            }
             throw;
         }
         finally
@@ -1268,6 +2036,8 @@ public sealed class SshConnectionManager : IDisposable
     private void HandleConnectionError(SharedSshConnection conn, string message)
     {
         List<(ForwardedPort Port, SshPortForwardRule Rule)> forwards;
+        List<SshPortForwardRule> pendingForwards;
+        CancellationTokenSource? reconnectCts;
         bool wasTrackedOrActive;
         lock (_poolLock)
         {
@@ -1283,14 +2053,22 @@ public sealed class SshConnectionManager : IDisposable
                 wasTrackedOrActive = removedFromPool ||
                                      conn.Client is not null ||
                                      conn.ActivePortForwards.Count > 0 ||
+                                     conn.PendingReconnectPortForwards.Count > 0 ||
                                      conn.ActiveTerminalIds.Count > 0;
                 forwards = conn.ActivePortForwards.Values.ToList();
                 conn.ActivePortForwards.Clear();
+                pendingForwards = conn.PendingReconnectPortForwards.Values.ToList();
+                conn.PendingReconnectPortForwards.Clear();
                 conn.ActiveTerminalIds.Clear();
+                conn.IsReconnecting = false;
+                reconnectCts = conn.ReconnectCts;
+                conn.ReconnectCts = null;
             }
 
             EnsureHealthTimerStateLocked();
         }
+
+        CancelAndDisposeCts(reconnectCts);
 
         if (!wasTrackedOrActive)
         {
@@ -1316,6 +2094,15 @@ public sealed class SshConnectionManager : IDisposable
         {
             foreach (var (_, rule) in forwards)
             {
+                rule.IsReconnecting = false;
+                rule.IsActive = false;
+                rule.IsProfileConnected = false;
+                rule.StatusText = $"Error: {message}";
+            }
+
+            foreach (var rule in pendingForwards)
+            {
+                rule.IsReconnecting = false;
                 rule.IsActive = false;
                 rule.IsProfileConnected = false;
                 rule.StatusText = $"Error: {message}";
@@ -1328,6 +2115,7 @@ public sealed class SshConnectionManager : IDisposable
 
     private void RemoveAndDisposeConnection(SharedSshConnection conn)
     {
+        CancellationTokenSource? reconnectCts;
         lock (_poolLock)
         {
             if (_connections.TryGetValue(conn.Key, out var current) && ReferenceEquals(current, conn))
@@ -1335,18 +2123,29 @@ public sealed class SshConnectionManager : IDisposable
                 _connections.Remove(conn.Key);
             }
 
+            lock (conn.SyncRoot)
+            {
+                conn.IsReconnecting = false;
+                reconnectCts = conn.ReconnectCts;
+                conn.ReconnectCts = null;
+            }
+
             EnsureHealthTimerStateLocked();
         }
 
+        CancelAndDisposeCts(reconnectCts);
         DisposeClient(conn);
         PoolStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private static void DisposeClient(SharedSshConnection conn)
+    private static void DisposeClient(SharedSshConnection conn, bool preserveCachedPassword = false)
     {
         var client = conn.Client;
         conn.Client = null;
-        conn.CachedSessionPassword = null;
+        if (!preserveCachedPassword)
+        {
+            conn.CachedSessionPassword = null;
+        }
         if (client is null)
         {
             return;

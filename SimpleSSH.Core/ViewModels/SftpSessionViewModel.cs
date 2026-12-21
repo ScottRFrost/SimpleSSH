@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net.Sockets;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Renci.SshNet;
+using Renci.SshNet.Common;
 using SimpleSSH.Core.Abstractions;
 using SimpleSSH.Core.Models;
 using SimpleSSH.Core.Services;
@@ -37,6 +39,11 @@ public partial class SegmentProgressItem : ObservableObject
 /// </summary>
 public partial class SftpSessionViewModel : ObservableObject, IDisposable
 {
+    private static readonly TimeSpan BrowseProbeInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan BrowseProbeTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan BrowseHealthTickInterval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SleepResumeWallClockThreshold = TimeSpan.FromSeconds(25);
+
     private readonly SshConnectionManager _connectionManager;
     private readonly IUiDispatcher _uiDispatcher;
     private readonly IConfirmationPrompter _confirmationPrompter;
@@ -46,11 +53,21 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
     private readonly Action? _closeTabCallback;
     private readonly Func<AppSettings> _settingsProvider;
     private readonly IInteractiveAuthPrompter? _authPrompter;
-    private readonly SemaphoreSlim _sftpLock = new(1, 1);
+    private readonly SemaphoreSlim _browseLock = new(1, 1);
+    private readonly object _queueSync = new();
+    private readonly List<SftpTransferQueueItem> _pendingQueue = [];
+    private readonly Timer _browseProbeTimer;
 
     private SftpClient? _sftpClient;
-    private CancellationTokenSource? _transferCts;
+    private SftpClient? _transferClient;
+    private SftpTransferQueueItem? _activeTransferItem;
+    private CancellationTokenSource? _queueCts;
+    private CancellationTokenSource? _currentTransferCts;
     private Stopwatch? _transferStopwatch;
+    private bool _isQueueWorkerRunning;
+    private DateTimeOffset _lastBrowseProbeUtc = DateTimeOffset.UtcNow;
+    private DateTimeOffset _lastBrowseTimerTickUtc = DateTimeOffset.UtcNow;
+    private int _browseProbeInProgress;
     private bool _disposed;
 
     public SftpSessionViewModel(
@@ -73,10 +90,11 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         _closeTabCallback = closeTabCallback;
         _settingsProvider = settingsProvider ?? (() => new AppSettings());
         _authPrompter = authPrompter;
+        _browseProbeTimer = new Timer(OnBrowseProbeTimerTick, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
         ProfileName = string.IsNullOrWhiteSpace(_profile.Name) ? _profile.DisplayEndpoint : _profile.Name;
         EndpointLabel = _profile.DisplayEndpoint;
-        LocalPath = GetInitialLocalDirectory();
+        LocalPath = SftpTransferService.GetDefaultLocalDirectory();
         RemotePath = "/";
         StatusText = "Disconnected";
         ErrorMessage = string.Empty;
@@ -115,6 +133,62 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
     public ObservableCollection<FileBrowserEntry> RemoteEntries { get; } = [];
 
     public ObservableCollection<SegmentProgressItem> SegmentProgressItems { get; } = [];
+
+    public ObservableCollection<SftpTransferQueueItem> QueuedTransfers { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(IsLocalSortNameAsc),
+        nameof(IsLocalSortNameDesc),
+        nameof(IsLocalSortExtensionAsc),
+        nameof(IsLocalSortExtensionDesc),
+        nameof(IsLocalSortModifiedAsc),
+        nameof(IsLocalSortModifiedDesc))]
+    public partial FileBrowserSortField LocalSortField { get; set; } = FileBrowserSortField.Name;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(IsLocalSortNameAsc),
+        nameof(IsLocalSortNameDesc),
+        nameof(IsLocalSortExtensionAsc),
+        nameof(IsLocalSortExtensionDesc),
+        nameof(IsLocalSortModifiedAsc),
+        nameof(IsLocalSortModifiedDesc))]
+    public partial bool LocalSortDescending { get; set; }
+
+    public bool IsLocalSortNameAsc => LocalSortField == FileBrowserSortField.Name && !LocalSortDescending;
+    public bool IsLocalSortNameDesc => LocalSortField == FileBrowserSortField.Name && LocalSortDescending;
+    public bool IsLocalSortExtensionAsc => LocalSortField == FileBrowserSortField.Extension && !LocalSortDescending;
+    public bool IsLocalSortExtensionDesc => LocalSortField == FileBrowserSortField.Extension && LocalSortDescending;
+    public bool IsLocalSortModifiedAsc => LocalSortField == FileBrowserSortField.ModifiedDate && !LocalSortDescending;
+    public bool IsLocalSortModifiedDesc => LocalSortField == FileBrowserSortField.ModifiedDate && LocalSortDescending;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(IsRemoteSortNameAsc),
+        nameof(IsRemoteSortNameDesc),
+        nameof(IsRemoteSortExtensionAsc),
+        nameof(IsRemoteSortExtensionDesc),
+        nameof(IsRemoteSortModifiedAsc),
+        nameof(IsRemoteSortModifiedDesc))]
+    public partial FileBrowserSortField RemoteSortField { get; set; } = FileBrowserSortField.Name;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(
+        nameof(IsRemoteSortNameAsc),
+        nameof(IsRemoteSortNameDesc),
+        nameof(IsRemoteSortExtensionAsc),
+        nameof(IsRemoteSortExtensionDesc),
+        nameof(IsRemoteSortModifiedAsc),
+        nameof(IsRemoteSortModifiedDesc))]
+    public partial bool RemoteSortDescending { get; set; }
+
+    public bool IsRemoteSortNameAsc => RemoteSortField == FileBrowserSortField.Name && !RemoteSortDescending;
+    public bool IsRemoteSortNameDesc => RemoteSortField == FileBrowserSortField.Name && RemoteSortDescending;
+    public bool IsRemoteSortExtensionAsc => RemoteSortField == FileBrowserSortField.Extension && !RemoteSortDescending;
+    public bool IsRemoteSortExtensionDesc => RemoteSortField == FileBrowserSortField.Extension && RemoteSortDescending;
+    public bool IsRemoteSortModifiedAsc => RemoteSortField == FileBrowserSortField.ModifiedDate && !RemoteSortDescending;
+    public bool IsRemoteSortModifiedDesc => RemoteSortField == FileBrowserSortField.ModifiedDate && RemoteSortDescending;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSelectedLocalDeletable))]
@@ -169,7 +243,20 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
     public partial string ErrorMessage { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LocalTransferMenuHeader), nameof(RemoteTransferMenuHeader))]
     public partial bool IsTransferring { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQueuedTransfers), nameof(QueuedTransfersBadgeText))]
+    public partial int QueuedTransferCount { get; set; }
+
+    public bool HasQueuedTransfers => QueuedTransferCount > 0;
+
+    public string QueuedTransfersBadgeText => QueuedTransferCount == 1 ? "+1 queued" : $"+{QueuedTransferCount} queued";
+
+    public string LocalTransferMenuHeader => IsTransferring ? "Queue Transfer" : "Transfer";
+
+    public string RemoteTransferMenuHeader => IsTransferring ? "Queue Transfer" : "Transfer";
 
     [ObservableProperty]
     public partial double TransferProgressPercent { get; set; }
@@ -248,7 +335,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _sftpLock.WaitAsync();
+        await _browseLock.WaitAsync();
         try
         {
             DisconnectInternal();
@@ -268,11 +355,13 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
                 cts.Token);
 
             _sftpClient = client;
+            _lastBrowseProbeUtc = DateTimeOffset.UtcNow;
             RemotePath = string.IsNullOrWhiteSpace(client.WorkingDirectory) ? "/" : client.WorkingDirectory;
             IsConnected = true;
             IsConnecting = false;
             StatusText = "SFTP Ready";
             _stateChangedCallback?.Invoke(SessionState.Connected, string.Empty);
+            StartBrowseProbeTimer();
 
             await RefreshRemoteInternalAsync(client, RemotePath, cts.Token);
         }
@@ -286,7 +375,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _sftpLock.Release();
+            _browseLock.Release();
         }
     }
 
@@ -304,12 +393,101 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private void SetLocalSort(string? mode)
+    {
+        if (!TryParseSortMode(mode, out var field, out var descending))
+        {
+            return;
+        }
+
+        LocalSortField = field;
+        LocalSortDescending = descending;
+        ApplySortToCollection(LocalEntries, field, descending, entry => SelectedLocalEntry = entry, SelectedLocalEntry);
+    }
+
+    [RelayCommand]
+    private void SetRemoteSort(string? mode)
+    {
+        if (!TryParseSortMode(mode, out var field, out var descending))
+        {
+            return;
+        }
+
+        RemoteSortField = field;
+        RemoteSortDescending = descending;
+        ApplySortToCollection(RemoteEntries, field, descending, entry => SelectedRemoteEntry = entry, SelectedRemoteEntry);
+    }
+
+    private static bool TryParseSortMode(string? mode, out FileBrowserSortField field, out bool descending)
+    {
+        switch (mode)
+        {
+            case "NameAsc":
+                field = FileBrowserSortField.Name;
+                descending = false;
+                return true;
+            case "NameDesc":
+                field = FileBrowserSortField.Name;
+                descending = true;
+                return true;
+            case "ExtensionAsc":
+                field = FileBrowserSortField.Extension;
+                descending = false;
+                return true;
+            case "ExtensionDesc":
+                field = FileBrowserSortField.Extension;
+                descending = true;
+                return true;
+            case "ModifiedAsc":
+                field = FileBrowserSortField.ModifiedDate;
+                descending = false;
+                return true;
+            case "ModifiedDesc":
+                field = FileBrowserSortField.ModifiedDate;
+                descending = true;
+                return true;
+            default:
+                field = FileBrowserSortField.Name;
+                descending = false;
+                return false;
+        }
+    }
+
+    private static void ApplySortToCollection(
+        ObservableCollection<FileBrowserEntry> collection,
+        FileBrowserSortField field,
+        bool descending,
+        Action<FileBrowserEntry?> restoreSelection,
+        FileBrowserEntry? previousSelection)
+    {
+        if (collection.Count == 0)
+        {
+            return;
+        }
+
+        var selectedPath = previousSelection?.FullPath;
+        var sorted = SftpTransferService.SortEntries(collection, field, descending);
+        collection.Clear();
+        FileBrowserEntry? match = null;
+        foreach (var item in sorted)
+        {
+            collection.Add(item);
+            if (selectedPath is not null && string.Equals(item.FullPath, selectedPath, StringComparison.Ordinal))
+            {
+                match = item;
+            }
+        }
+
+        restoreSelection(match);
+    }
+
+    [RelayCommand]
     private void RefreshLocal()
     {
         ErrorMessage = string.Empty;
         try
         {
-            var items = SftpTransferService.ListLocalDirectory(LocalPath);
+            var items = SftpTransferService.ListLocalDirectory(LocalPath, LocalSortField, LocalSortDescending);
             LocalEntries.Clear();
             foreach (var item in items)
             {
@@ -376,7 +554,8 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await UploadEntryAsync(entry);
+        EnqueueUpload(entry);
+        await Task.CompletedTask;
     }
 
     [RelayCommand]
@@ -387,7 +566,8 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await UploadEntryAsync(entry);
+        EnqueueUpload(entry);
+        await Task.CompletedTask;
     }
 
     [RelayCommand]
@@ -459,18 +639,40 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task RefreshRemoteAsync()
     {
-        var client = _sftpClient;
-        if (client is null || !client.IsConnected)
+        if (!IsConnected && _sftpClient is null)
         {
             ErrorMessage = "SFTP session is not connected.";
             return;
         }
 
-        await _sftpLock.WaitAsync();
+        await _browseLock.WaitAsync();
         try
         {
             ErrorMessage = string.Empty;
-            await RefreshRemoteInternalAsync(client, RemotePath, CancellationToken.None);
+            var client = _sftpClient;
+            if (client is null || !client.IsConnected)
+            {
+                client = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (client is null)
+                {
+                    ErrorMessage = "SFTP session is not connected.";
+                    return;
+                }
+            }
+
+            try
+            {
+                await RefreshRemoteInternalAsync(client, RemotePath, CancellationToken.None);
+            }
+            catch (Exception ex) when (IsTransportLossException(ex, client))
+            {
+                var reconnected = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (reconnected is null)
+                {
+                    throw;
+                }
+                await RefreshRemoteInternalAsync(reconnected, RemotePath, CancellationToken.None);
+            }
         }
         catch (Exception ex)
         {
@@ -478,7 +680,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _sftpLock.Release();
+            _browseLock.Release();
         }
     }
 
@@ -508,7 +710,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await DownloadEntryAsync(entry);
+        EnqueueDownload(entry);
     }
 
     [RelayCommand]
@@ -519,14 +721,56 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await DownloadEntryAsync(entry);
+        EnqueueDownload(entry);
+        await Task.CompletedTask;
     }
 
     [RelayCommand]
     private void CancelTransfer()
     {
-        _transferCts?.Cancel();
-        TransferStatusText = "Canceling transfer...";
+        _currentTransferCts?.Cancel();
+        TransferStatusText = "Canceling current transfer...";
+    }
+
+    [RelayCommand]
+    private void RemoveQueuedTransfer(SftpTransferQueueItem? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        bool removed;
+        int remaining;
+        lock (_queueSync)
+        {
+            removed = _pendingQueue.Remove(item);
+            remaining = _pendingQueue.Count;
+        }
+
+        if (removed)
+        {
+            PostToUi(() =>
+            {
+                QueuedTransfers.Remove(item);
+                QueuedTransferCount = remaining;
+            });
+        }
+    }
+
+    [RelayCommand]
+    private void ClearTransferQueue()
+    {
+        lock (_queueSync)
+        {
+            _pendingQueue.Clear();
+        }
+
+        PostToUi(() =>
+        {
+            QueuedTransfers.Clear();
+            QueuedTransferCount = 0;
+        });
     }
 
     [RelayCommand]
@@ -592,11 +836,36 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
 
         ErrorMessage = string.Empty;
-        await _sftpLock.WaitAsync();
+        await _browseLock.WaitAsync();
         try
         {
-            await SftpTransferService.DeleteRemoteEntryAsync(client, entry.FullPath, entry.IsDirectory, CancellationToken.None);
-            await RefreshRemoteInternalAsync(client, RemotePath, CancellationToken.None);
+            var activeClient = _sftpClient;
+            if (activeClient is null || !activeClient.IsConnected)
+            {
+                activeClient = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (activeClient is null)
+                {
+                    ErrorMessage = "SFTP session is not connected.";
+                    return;
+                }
+            }
+
+            try
+            {
+                await SftpTransferService.DeleteRemoteEntryAsync(activeClient, entry.FullPath, entry.IsDirectory, CancellationToken.None);
+                await RefreshRemoteInternalAsync(activeClient, RemotePath, CancellationToken.None);
+            }
+            catch (Exception ex) when (IsTransportLossException(ex, activeClient))
+            {
+                var reconnected = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (reconnected is null)
+                {
+                    throw;
+                }
+                await SftpTransferService.DeleteRemoteEntryAsync(reconnected, entry.FullPath, entry.IsDirectory, CancellationToken.None);
+                await RefreshRemoteInternalAsync(reconnected, RemotePath, CancellationToken.None);
+            }
+
             TransferStatusText = $"Deleted remote {kind} '{entry.Name}'.";
         }
         catch (Exception ex)
@@ -605,7 +874,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _sftpLock.Release();
+            _browseLock.Release();
         }
     }
 
@@ -723,11 +992,36 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
 
         ErrorMessage = string.Empty;
-        await _sftpLock.WaitAsync();
+        await _browseLock.WaitAsync();
         try
         {
-            await SftpTransferService.RenameRemoteEntryAsync(client, entry.FullPath, newName, CancellationToken.None);
-            await RefreshRemoteInternalAsync(client, RemotePath, CancellationToken.None);
+            var activeClient = _sftpClient;
+            if (activeClient is null || !activeClient.IsConnected)
+            {
+                activeClient = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (activeClient is null)
+                {
+                    ErrorMessage = "SFTP session is not connected.";
+                    return;
+                }
+            }
+
+            try
+            {
+                await SftpTransferService.RenameRemoteEntryAsync(activeClient, entry.FullPath, newName, CancellationToken.None);
+                await RefreshRemoteInternalAsync(activeClient, RemotePath, CancellationToken.None);
+            }
+            catch (Exception ex) when (IsTransportLossException(ex, activeClient))
+            {
+                var reconnected = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (reconnected is null)
+                {
+                    throw;
+                }
+                await SftpTransferService.RenameRemoteEntryAsync(reconnected, entry.FullPath, newName, CancellationToken.None);
+                await RefreshRemoteInternalAsync(reconnected, RemotePath, CancellationToken.None);
+            }
+
             TransferStatusText = $"Renamed remote '{entry.Name}' to '{newName.Trim()}'.";
         }
         catch (Exception ex)
@@ -736,7 +1030,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _sftpLock.Release();
+            _browseLock.Release();
         }
     }
 
@@ -772,11 +1066,36 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
 
         ErrorMessage = string.Empty;
-        await _sftpLock.WaitAsync();
+        await _browseLock.WaitAsync();
         try
         {
-            await SftpTransferService.CreateRemoteDirectoryAsync(client, RemotePath, folderName, CancellationToken.None);
-            await RefreshRemoteInternalAsync(client, RemotePath, CancellationToken.None);
+            var activeClient = _sftpClient;
+            if (activeClient is null || !activeClient.IsConnected)
+            {
+                activeClient = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (activeClient is null)
+                {
+                    ErrorMessage = "SFTP session is not connected.";
+                    return;
+                }
+            }
+
+            try
+            {
+                await SftpTransferService.CreateRemoteDirectoryAsync(activeClient, RemotePath, folderName, CancellationToken.None);
+                await RefreshRemoteInternalAsync(activeClient, RemotePath, CancellationToken.None);
+            }
+            catch (Exception ex) when (IsTransportLossException(ex, activeClient))
+            {
+                var reconnected = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                if (reconnected is null)
+                {
+                    throw;
+                }
+                await SftpTransferService.CreateRemoteDirectoryAsync(reconnected, RemotePath, folderName, CancellationToken.None);
+                await RefreshRemoteInternalAsync(reconnected, RemotePath, CancellationToken.None);
+            }
+
             TransferStatusText = $"Created remote folder '{folderName.Trim()}'.";
         }
         catch (Exception ex)
@@ -785,191 +1104,418 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _sftpLock.Release();
+            _browseLock.Release();
         }
     }
 
-    private async Task UploadEntryAsync(FileBrowserEntry entry)
+    private void EnqueueUpload(FileBrowserEntry entry)
     {
-        var client = _sftpClient;
-        if (client is null || !client.IsConnected)
+        if (!IsConnected && _sftpClient is null)
         {
             ErrorMessage = "Connect SFTP before transferring files.";
             return;
         }
 
-        if (IsTransferring)
+        var localDir = LocalPath;
+        var remoteDir = RemotePath;
+        var item = new SftpTransferQueueItem
         {
-            ErrorMessage = "Wait for the current transfer to finish or cancel it first.";
-            return;
-        }
+            IsUpload = true,
+            IsDirectory = entry.IsDirectory,
+            Name = entry.Name,
+            SourcePath = entry.FullPath,
+            DestinationPath = SftpTransferService.CombineRemotePath(remoteDir, entry.Name),
+            SourceDirectory = localDir,
+            DestinationDirectory = remoteDir,
+            SizeBytes = entry.SizeBytes
+        };
 
-        ErrorMessage = string.Empty;
-        _transferCts = new CancellationTokenSource();
-        _transferStopwatch = Stopwatch.StartNew();
-        IsUploadTransfer = true;
-        HasSegmentedProgress = false;
-        SegmentProgressItems.Clear();
-        IsTransferring = true;
-        TransferProgressPercent = 0;
-        TransferDirectionTitle = entry.IsDirectory ? "Uploading batch" : "Uploading file";
-        TransferBatchBadge = entry.IsDirectory ? "Preparing files..." : "1 of 1 files";
-        TransferRouteSummary = $"{LocalPath} → {RemotePath}";
-        TransferCurrentFileName = entry.Name;
-        TransferMetricsText = "Starting upload...";
-        TransferCompactStatus = $"Uploading: {entry.Name} • 0%";
-        TransferStatusText = $"Preparing upload: {entry.Name}...";
-
-        var progress = new Progress<TransferProgressInfo>(OnTransferProgress);
-
-        await _sftpLock.WaitAsync();
-        try
-        {
-            var destRemotePath = SftpTransferService.CombineRemotePath(RemotePath, entry.Name);
-            if (entry.IsDirectory)
-            {
-                await SftpTransferService.UploadDirectoryAsync(
-                    client,
-                    entry.FullPath,
-                    destRemotePath,
-                    progress,
-                    _transferCts.Token);
-                TransferStatusText = $"Uploaded folder '{entry.Name}' to {RemotePath}";
-            }
-            else
-            {
-                await SftpTransferService.UploadFileAsync(
-                    client,
-                    entry.FullPath,
-                    destRemotePath,
-                    progress,
-                    _transferCts.Token);
-                TransferStatusText = $"Uploaded '{entry.Name}' to {RemotePath}";
-            }
-
-            await RefreshRemoteInternalAsync(client, RemotePath, CancellationToken.None);
-        }
-        catch (OperationCanceledException)
-        {
-            TransferStatusText = "Upload canceled.";
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = $"Upload failed: {ex.Message}";
-            TransferStatusText = "Upload failed.";
-        }
-        finally
-        {
-            _transferStopwatch?.Stop();
-            IsTransferring = false;
-            HasSegmentedProgress = false;
-            SegmentProgressItems.Clear();
-            TransferCompactStatus = string.Empty;
-            _transferCts?.Dispose();
-            _transferCts = null;
-            _sftpLock.Release();
-        }
+        EnqueueTransferItem(item);
     }
 
-    private async Task DownloadEntryAsync(FileBrowserEntry entry)
+    private void EnqueueDownload(FileBrowserEntry entry)
     {
-        var client = _sftpClient;
-        if (client is null || !client.IsConnected)
+        if (!IsConnected && _sftpClient is null)
         {
             ErrorMessage = "Connect SFTP before transferring files.";
             return;
         }
 
-        if (LocalPath == SftpTransferService.WindowsDrivesRoot)
+        var localDir = LocalPath;
+        if (string.Equals(localDir, SftpTransferService.WindowsDrivesRoot, StringComparison.Ordinal))
         {
             ErrorMessage = "Open a drive/folder in the local pane before downloading.";
             return;
         }
 
-        if (IsTransferring)
+        var remoteDir = RemotePath;
+        var item = new SftpTransferQueueItem
         {
-            ErrorMessage = "Wait for the current transfer to finish or cancel it first.";
-            return;
+            IsUpload = false,
+            IsDirectory = entry.IsDirectory,
+            Name = entry.Name,
+            SourcePath = entry.FullPath,
+            DestinationPath = Path.Combine(localDir, entry.Name),
+            SourceDirectory = remoteDir,
+            DestinationDirectory = localDir,
+            SizeBytes = entry.SizeBytes
+        };
+
+        EnqueueTransferItem(item);
+    }
+
+    private void EnqueueTransferItem(SftpTransferQueueItem item)
+    {
+        ErrorMessage = string.Empty;
+
+        bool shouldStartWorker;
+        int queueCount;
+        lock (_queueSync)
+        {
+            _pendingQueue.Add(item);
+            queueCount = _pendingQueue.Count;
+            shouldStartWorker = !_isQueueWorkerRunning;
+            if (shouldStartWorker)
+            {
+                _isQueueWorkerRunning = true;
+                _queueCts?.Dispose();
+                _queueCts = new CancellationTokenSource();
+            }
         }
 
-        ErrorMessage = string.Empty;
-        _transferCts = new CancellationTokenSource();
-        _transferStopwatch = Stopwatch.StartNew();
-        IsUploadTransfer = false;
-        HasSegmentedProgress = false;
-        SegmentProgressItems.Clear();
-        IsTransferring = true;
-        TransferProgressPercent = 0;
-        TransferDirectionTitle = entry.IsDirectory ? "Downloading batch" : "Downloading file";
-        TransferBatchBadge = entry.IsDirectory ? "Preparing files..." : "1 of 1 files";
-        TransferRouteSummary = $"{RemotePath} → {LocalPath}";
-        TransferCurrentFileName = entry.Name;
-        TransferMetricsText = "Starting download...";
-        TransferCompactStatus = $"Downloading: {entry.Name} • 0%";
-        TransferStatusText = $"Preparing download: {entry.Name}...";
+        PostToUi(() =>
+        {
+            QueuedTransfers.Add(item);
+            QueuedTransferCount = queueCount;
+            if (!shouldStartWorker || IsTransferring)
+            {
+                TransferStatusText = $"Queued '{item.Name}' ({queueCount} in queue).";
+            }
+        });
 
-        var settings = _settingsProvider();
-        var segmentedOptions = new SftpTransferService.SegmentedDownloadOptions(
-            settings.SegmentedSftpDownloadsEnabled,
-            settings.SegmentedSftpMinFileSizeMb,
-            settings.SegmentedSftpSegmentCount,
-            ct => _connectionManager.AcquireSftpClientAsync(
+        if (shouldStartWorker)
+        {
+            _ = ProcessTransferQueueAsync();
+        }
+    }
+
+    private async Task ProcessTransferQueueAsync()
+    {
+        try
+        {
+            while (!_disposed)
+            {
+                SftpTransferQueueItem? nextItem;
+                int remainingAfterDequeue;
+                CancellationToken queueToken;
+
+                lock (_queueSync)
+                {
+                    if (_queueCts is null || _queueCts.IsCancellationRequested || _pendingQueue.Count == 0)
+                    {
+                        break;
+                    }
+
+                    nextItem = _pendingQueue[0];
+                    _pendingQueue.RemoveAt(0);
+                    remainingAfterDequeue = _pendingQueue.Count;
+                    queueToken = _queueCts.Token;
+                }
+
+                await _uiDispatcher.InvokeAsync(() =>
+                {
+                    QueuedTransfers.Remove(nextItem);
+                    QueuedTransferCount = remainingAfterDequeue;
+                    _activeTransferItem = nextItem;
+                    _transferStopwatch = Stopwatch.StartNew();
+                    IsUploadTransfer = nextItem.IsUpload;
+                    HasSegmentedProgress = false;
+                    SegmentProgressItems.Clear();
+                    IsTransferring = true;
+                    TransferProgressPercent = 0;
+                    TransferDirectionTitle = nextItem.IsUpload
+                        ? (nextItem.IsDirectory ? "Uploading batch" : "Uploading file")
+                        : (nextItem.IsDirectory ? "Downloading batch" : "Downloading file");
+                    TransferBatchBadge = nextItem.IsDirectory ? "Preparing files..." : "1 of 1 files";
+                    TransferRouteSummary = nextItem.RouteSummary;
+                    TransferCurrentFileName = nextItem.Name;
+                    TransferMetricsText = nextItem.IsUpload ? "Starting upload..." : "Starting download...";
+                    TransferCompactStatus = nextItem.IsUpload
+                        ? $"Uploading: {nextItem.Name} • 0%"
+                        : $"Downloading: {nextItem.Name} • 0%";
+                    TransferStatusText = nextItem.IsUpload
+                        ? $"Preparing upload: {nextItem.Name}..."
+                        : $"Preparing download: {nextItem.Name}...";
+                }).ConfigureAwait(false);
+
+                using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(queueToken);
+                _currentTransferCts = itemCts;
+
+                var progress = new Progress<TransferProgressInfo>(OnTransferProgress);
+                var usedDedicatedClient = false;
+
+                try
+                {
+                    var transferClient = await EnsureDedicatedTransferClientAsync(itemCts.Token).ConfigureAwait(false);
+                    if (transferClient is not null)
+                    {
+                        usedDedicatedClient = true;
+                        await ExecuteTransferItemAsync(transferClient, nextItem, progress, itemCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // Fallback when server restricts concurrent sessions or requires interactive auth.
+                        await _browseLock.WaitAsync(itemCts.Token).ConfigureAwait(false);
+                        try
+                        {
+                            var browseClient = _sftpClient;
+                            if (browseClient is null || !browseClient.IsConnected)
+                            {
+                                browseClient = await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                            }
+                            if (browseClient is null || !browseClient.IsConnected)
+                            {
+                                throw new SshConnectionException("SFTP session is not connected.");
+                            }
+
+                            await ExecuteTransferItemAsync(browseClient, nextItem, progress, itemCts.Token).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _browseLock.Release();
+                        }
+                    }
+
+                    // Refresh the relevant pane if the user is still viewing the transfer destination folder.
+                    if (nextItem.IsUpload)
+                    {
+                        var destDir = nextItem.DestinationDirectory;
+                        PostToUi(() => TransferStatusText = nextItem.IsDirectory
+                            ? $"Uploaded folder '{nextItem.Name}' to {destDir}"
+                            : $"Uploaded '{nextItem.Name}' to {destDir}");
+
+                        if (string.Equals(RemotePath, destDir, StringComparison.Ordinal))
+                        {
+                            await TryRefreshRemoteAfterTransferAsync(destDir).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        var destDir = nextItem.DestinationDirectory;
+                        PostToUi(() =>
+                        {
+                            TransferStatusText = nextItem.IsDirectory
+                                ? $"Downloaded folder '{nextItem.Name}' to {destDir}"
+                                : $"Downloaded '{nextItem.Name}' to {destDir}";
+
+                            if (string.Equals(LocalPath, destDir, StringComparison.OrdinalIgnoreCase))
+                            {
+                                RefreshLocal();
+                            }
+                        });
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    if (usedDedicatedClient)
+                    {
+                        DisposeTransferClient();
+                    }
+                    PostToUi(() => TransferStatusText = nextItem.IsUpload ? "Upload canceled." : "Download canceled.");
+                }
+                catch (Exception ex)
+                {
+                    if (usedDedicatedClient)
+                    {
+                        DisposeTransferClient();
+                    }
+                    var verb = nextItem.IsUpload ? "Upload" : "Download";
+                    PostToUi(() =>
+                    {
+                        ErrorMessage = $"{verb} failed: {ex.Message}";
+                        TransferStatusText = $"{verb} failed.";
+                    });
+                }
+                finally
+                {
+                    _transferStopwatch?.Stop();
+                    _currentTransferCts = null;
+                    _activeTransferItem = null;
+                }
+            }
+        }
+        finally
+        {
+            CancellationTokenSource? ctsToDispose;
+            lock (_queueSync)
+            {
+                _isQueueWorkerRunning = false;
+                ctsToDispose = _queueCts;
+                _queueCts = null;
+            }
+            ctsToDispose?.Dispose();
+
+            DisposeTransferClient();
+
+            PostToUi(() =>
+            {
+                IsTransferring = false;
+                HasSegmentedProgress = false;
+                SegmentProgressItems.Clear();
+                TransferCompactStatus = string.Empty;
+            });
+        }
+    }
+
+    private async Task<SftpClient?> EnsureDedicatedTransferClientAsync(CancellationToken ct)
+    {
+        var existing = _transferClient;
+        if (existing is not null && existing.IsConnected)
+        {
+            return existing;
+        }
+
+        DisposeTransferClient();
+        try
+        {
+            var client = await _connectionManager.AcquireSftpClientAsync(
                 _profile,
                 _cachedPassword,
                 ct,
-                promptCallback: (_, _) => Task.FromResult<string?>(null)));
+                promptCallback: static (_, _) => Task.FromResult<string?>(null)).ConfigureAwait(false);
+            if (!client.IsConnected)
+            {
+                try { client.Dispose(); } catch { }
+                return null;
+            }
 
-        var progress = new Progress<TransferProgressInfo>(OnTransferProgress);
-
-        await _sftpLock.WaitAsync();
-        try
+            _transferClient = client;
+            return client;
+        }
+        catch
         {
-            var destLocalPath = Path.Combine(LocalPath, entry.Name);
-            if (entry.IsDirectory)
+            return null;
+        }
+    }
+
+    private async Task ExecuteTransferItemAsync(
+        SftpClient client,
+        SftpTransferQueueItem item,
+        IProgress<TransferProgressInfo> progress,
+        CancellationToken ct)
+    {
+        if (item.IsUpload)
+        {
+            if (item.IsDirectory)
+            {
+                await SftpTransferService.UploadDirectoryAsync(
+                    client,
+                    item.SourcePath,
+                    item.DestinationPath,
+                    progress,
+                    ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await SftpTransferService.UploadFileAsync(
+                    client,
+                    item.SourcePath,
+                    item.DestinationPath,
+                    progress,
+                    ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            var settings = _settingsProvider();
+            var segmentedOptions = new SftpTransferService.SegmentedDownloadOptions(
+                settings.SegmentedSftpDownloadsEnabled,
+                settings.SegmentedSftpMinFileSizeMb,
+                settings.SegmentedSftpSegmentCount,
+                workerCt => _connectionManager.AcquireSftpClientAsync(
+                    _profile,
+                    _cachedPassword,
+                    workerCt,
+                    promptCallback: static (_, _) => Task.FromResult<string?>(null)));
+
+            if (item.IsDirectory)
             {
                 await SftpTransferService.DownloadDirectoryAsync(
                     client,
-                    entry.FullPath,
-                    destLocalPath,
+                    item.SourcePath,
+                    item.DestinationPath,
                     progress,
-                    _transferCts.Token,
-                    segmentedOptions);
-                TransferStatusText = $"Downloaded folder '{entry.Name}' to {LocalPath}";
+                    ct,
+                    segmentedOptions).ConfigureAwait(false);
             }
             else
             {
                 await SftpTransferService.DownloadFileAsync(
                     client,
-                    entry.FullPath,
-                    entry.SizeBytes,
-                    destLocalPath,
+                    item.SourcePath,
+                    item.SizeBytes,
+                    item.DestinationPath,
                     segmentedOptions,
                     progress,
-                    _transferCts.Token);
-                TransferStatusText = $"Downloaded '{entry.Name}' to {LocalPath}";
+                    ct).ConfigureAwait(false);
             }
+        }
+    }
 
-            _uiDispatcher.Post(RefreshLocal);
-        }
-        catch (OperationCanceledException)
+    private async Task TryRefreshRemoteAfterTransferAsync(string expectedPath)
+    {
+        if (!_browseLock.Wait(0))
         {
-            TransferStatusText = "Download canceled.";
+            return;
         }
-        catch (Exception ex)
+
+        try
         {
-            ErrorMessage = $"Download failed: {ex.Message}";
-            TransferStatusText = "Download failed.";
+            var client = _sftpClient;
+            if (client is not null && client.IsConnected && string.Equals(RemotePath, expectedPath, StringComparison.Ordinal))
+            {
+                await RefreshRemoteInternalAsync(client, expectedPath, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Best-effort refresh after upload completes.
         }
         finally
         {
-            _transferStopwatch?.Stop();
-            IsTransferring = false;
-            HasSegmentedProgress = false;
-            SegmentProgressItems.Clear();
-            TransferCompactStatus = string.Empty;
-            _transferCts?.Dispose();
-            _transferCts = null;
-            _sftpLock.Release();
+            _browseLock.Release();
+        }
+    }
+
+    private void DisposeTransferClient()
+    {
+        var client = Interlocked.Exchange(ref _transferClient, null);
+        if (client is not null)
+        {
+            try
+            {
+                if (client.IsConnected)
+                {
+                    client.Disconnect();
+                }
+                client.Dispose();
+            }
+            catch
+            {
+                // Ignore transfer client teardown errors.
+            }
+        }
+    }
+
+    private void PostToUi(Action action)
+    {
+        if (_uiDispatcher.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            _uiDispatcher.Post(action);
         }
     }
 
@@ -993,9 +1539,10 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
             var currentIndex = info.TotalFiles > 0 ? Math.Min(info.CompletedFiles + 1, info.TotalFiles) : 1;
             var totalFiles = Math.Max(1, info.TotalFiles);
             TransferBatchBadge = $"{currentIndex} of {totalFiles} files";
-            TransferRouteSummary = info.IsUpload
-                ? $"{LocalPath} → {RemotePath}"
-                : $"{RemotePath} → {LocalPath}";
+            if (_activeTransferItem is { } activeItem)
+            {
+                TransferRouteSummary = activeItem.RouteSummary;
+            }
             TransferCurrentFileName = info.CurrentFileName;
 
             var bytesPerSec = info.BytesTransferred / elapsedSeconds;
@@ -1087,8 +1634,10 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
 
     private async Task RefreshRemoteInternalAsync(SftpClient client, string path, CancellationToken ct)
     {
-        var items = await SftpTransferService.ListRemoteDirectoryAsync(client, path, ct).ConfigureAwait(false);
+        var items = await SftpTransferService.ListRemoteDirectoryAsync(client, path, ct, RemoteSortField, RemoteSortDescending)
+            .ConfigureAwait(false);
         var remoteFree = await SftpTransferService.TryGetRemoteFreeSpaceBytesAsync(client, path, ct).ConfigureAwait(false);
+        _lastBrowseProbeUtc = DateTimeOffset.UtcNow;
         await _uiDispatcher.InvokeAsync(() =>
         {
             RemoteEntries.Clear();
@@ -1105,29 +1654,200 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         });
     }
 
-    private static string GetInitialLocalDirectory()
+    private void StartBrowseProbeTimer()
     {
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(userProfile) && Directory.Exists(userProfile))
+        if (_disposed)
         {
-            return userProfile;
+            return;
         }
 
-        var personal = Environment.GetFolderPath(Environment.SpecialFolder.Personal);
-        if (!string.IsNullOrWhiteSpace(personal) && Directory.Exists(personal))
+        _lastBrowseTimerTickUtc = DateTimeOffset.UtcNow;
+        _lastBrowseProbeUtc = DateTimeOffset.UtcNow;
+        try
         {
-            return personal;
+            _browseProbeTimer.Change(BrowseHealthTickInterval, BrowseHealthTickInterval);
         }
-
-        return Directory.GetCurrentDirectory();
+        catch (ObjectDisposedException) { }
     }
+
+    private void StopBrowseProbeTimer()
+    {
+        try
+        {
+            _browseProbeTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void OnBrowseProbeTimerTick(object? state)
+    {
+        if (_disposed || !IsConnected || IsConnecting || Interlocked.CompareExchange(ref _browseProbeInProgress, 1, 0) != 0)
+        {
+            return;
+        }
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var wallElapsed = nowUtc - _lastBrowseTimerTickUtc;
+        _lastBrowseTimerTickUtc = nowUtc;
+        var systemResumed = wallElapsed >= SleepResumeWallClockThreshold;
+
+        if (!systemResumed && (nowUtc - _lastBrowseProbeUtc < BrowseProbeInterval))
+        {
+            Volatile.Write(ref _browseProbeInProgress, 0);
+            return;
+        }
+
+        _ = ProbeBrowseClientAsync();
+    }
+
+    private async Task ProbeBrowseClientAsync()
+    {
+        try
+        {
+            if (_disposed || !IsConnected || IsConnecting)
+            {
+                return;
+            }
+
+            if (!_browseLock.Wait(0))
+            {
+                return;
+            }
+
+            try
+            {
+                var client = _sftpClient;
+                if (client is null || !client.IsConnected)
+                {
+                    await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                try
+                {
+#pragma warning disable CS0618
+                    client.SendKeepAlive();
+#pragma warning restore CS0618
+                }
+                catch
+                {
+                    await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                var pathToProbe = string.IsNullOrWhiteSpace(RemotePath) ? "/" : RemotePath;
+                using var probeCts = new CancellationTokenSource(BrowseProbeTimeout);
+                var probeTask = Task.Run(() => client.ExistsAsync(pathToProbe, probeCts.Token));
+                _ = probeTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
+                var completed = await Task.WhenAny(probeTask, Task.Delay(BrowseProbeTimeout)).ConfigureAwait(false);
+                if (completed != probeTask)
+                {
+                    try { probeCts.Cancel(); } catch { }
+                    await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                try
+                {
+                    await probeTask.ConfigureAwait(false);
+                    if (!client.IsConnected)
+                    {
+                        await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                        return;
+                    }
+                    _lastBrowseProbeUtc = DateTimeOffset.UtcNow;
+                }
+                catch
+                {
+                    await TrySilentReconnectBrowseClientLockedAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _browseLock.Release();
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _browseProbeInProgress, 0);
+        }
+    }
+
+    private async Task<SftpClient?> TrySilentReconnectBrowseClientLockedAsync()
+    {
+        if (_disposed)
+        {
+            return null;
+        }
+
+        var oldClient = _sftpClient;
+        _sftpClient = null;
+        if (oldClient is not null)
+        {
+            try
+            {
+                if (oldClient.IsConnected)
+                {
+                    oldClient.Disconnect();
+                }
+                oldClient.Dispose();
+            }
+            catch { }
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var reconnected = await _connectionManager.AcquireSftpClientAsync(
+                _profile,
+                _cachedPassword,
+                cts.Token,
+                promptCallback: static (_, _) => Task.FromResult<string?>(null)).ConfigureAwait(false);
+
+            if (!reconnected.IsConnected)
+            {
+                try { reconnected.Dispose(); } catch { }
+                throw new SshConnectionException("SFTP silent reconnect did not complete.");
+            }
+
+            _sftpClient = reconnected;
+            _lastBrowseProbeUtc = DateTimeOffset.UtcNow;
+            PostToUi(() =>
+            {
+                IsConnected = true;
+                StatusText = "SFTP Ready";
+                _stateChangedCallback?.Invoke(SessionState.Connected, string.Empty);
+            });
+            return reconnected;
+        }
+        catch
+        {
+            PostToUi(() =>
+            {
+                IsConnected = false;
+                StatusText = "Reconnecting...";
+            });
+            return null;
+        }
+    }
+
+    private static bool IsTransportLossException(Exception ex, SftpClient? client) =>
+        client is null ||
+        !client.IsConnected ||
+        ex is SshConnectionException or SshOperationTimeoutException or SocketException or IOException or ObjectDisposedException;
 
     public void UpdateKeepAliveInterval(int keepAliveSeconds)
     {
         var normalized = SshConnectionManager.NormalizeKeepAliveSeconds(keepAliveSeconds);
         _profile.KeepAliveIntervalSeconds = normalized;
 
-        var client = _sftpClient;
+        ApplyKeepAliveToSftpClient(_sftpClient, normalized);
+        ApplyKeepAliveToSftpClient(_transferClient, normalized);
+    }
+
+    private static void ApplyKeepAliveToSftpClient(SftpClient? client, int normalizedSeconds)
+    {
         if (client is null)
         {
             return;
@@ -1137,7 +1857,7 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
         {
             if (client.IsConnected)
             {
-                client.KeepAliveInterval = SshConnectionManager.ResolveKeepAliveInterval(normalized);
+                client.KeepAliveInterval = SshConnectionManager.ResolveKeepAliveInterval(normalizedSeconds);
             }
         }
         catch (ObjectDisposedException)
@@ -1152,7 +1872,21 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
 
     private void DisconnectInternal()
     {
-        _transferCts?.Cancel();
+        StopBrowseProbeTimer();
+        lock (_queueSync)
+        {
+            _pendingQueue.Clear();
+            _queueCts?.Cancel();
+        }
+        _currentTransferCts?.Cancel();
+        PostToUi(() =>
+        {
+            QueuedTransfers.Clear();
+            QueuedTransferCount = 0;
+        });
+
+        DisposeTransferClient();
+
         var client = _sftpClient;
         _sftpClient = null;
         if (client is not null)
@@ -1181,8 +1915,9 @@ public partial class SftpSessionViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         DisconnectInternal();
-        _transferCts?.Dispose();
-        _sftpLock.Dispose();
+        try { _browseProbeTimer.Dispose(); } catch { }
+        _queueCts?.Dispose();
+        _browseLock.Dispose();
         GC.SuppressFinalize(this);
     }
 }

@@ -60,6 +60,12 @@ public partial class SshPortForwardRule : ObservableObject
 
     [JsonIgnore]
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToggleButtonText))]
+    [NotifyPropertyChangedFor(nameof(StatusColor))]
+    public partial bool IsReconnecting { get; set; }
+
+    [JsonIgnore]
+    [ObservableProperty]
     public partial string StatusText { get; set; }
 
     [JsonIgnore]
@@ -93,13 +99,13 @@ public partial class SshPortForwardRule : ObservableObject
     };
 
     [JsonIgnore]
-    public string ToggleButtonText => IsActive ? "Disconnect" : "Connect";
+    public string ToggleButtonText => (IsActive || IsReconnecting) ? "Disconnect" : "Connect";
 
     [JsonIgnore]
     public string AutoStartButtonText => AutoStart ? "Auto-Connect: On" : "Auto-Connect: Off";
 
     [JsonIgnore]
-    public string StatusColor => IsActive ? "#6CCB5F" : "#8A8A8A";
+    public string StatusColor => IsActive ? "#6CCB5F" : (IsReconnecting ? "#FCE100" : "#8A8A8A");
 
     [JsonIgnore]
     public string ConnectionBadgeText => IsProfileConnected ? "Connected" : "Offline";

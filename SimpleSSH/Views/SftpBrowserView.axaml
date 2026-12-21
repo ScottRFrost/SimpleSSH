@@ -291,7 +291,7 @@
                                  DoubleTapped="OnLocalListDoubleTapped">
                             <ListBox.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="Transfer"
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).LocalTransferMenuHeader}"
                                               IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalTransferable}"
                                               Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).TransferLocalEntryCommand}"
                                               CommandParameter="{Binding #LocalListBox.SelectedItem}" />
@@ -313,6 +313,47 @@
                                     <Separator />
                                     <MenuItem Header="Refresh Local"
                                               Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RefreshLocalCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="Sort By">
+                                        <MenuItem Header="Name (Ascending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="LocalSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsLocalSortNameAsc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetLocalSortCommand}"
+                                                  CommandParameter="NameAsc" />
+                                        <MenuItem Header="Name (Descending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="LocalSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsLocalSortNameDesc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetLocalSortCommand}"
+                                                  CommandParameter="NameDesc" />
+                                        <Separator />
+                                        <MenuItem Header="Extension (Ascending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="LocalSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsLocalSortExtensionAsc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetLocalSortCommand}"
+                                                  CommandParameter="ExtensionAsc" />
+                                        <MenuItem Header="Extension (Descending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="LocalSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsLocalSortExtensionDesc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetLocalSortCommand}"
+                                                  CommandParameter="ExtensionDesc" />
+                                        <Separator />
+                                        <MenuItem Header="Modified Date (Ascending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="LocalSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsLocalSortModifiedAsc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetLocalSortCommand}"
+                                                  CommandParameter="ModifiedAsc" />
+                                        <MenuItem Header="Modified Date (Descending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="LocalSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsLocalSortModifiedDesc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetLocalSortCommand}"
+                                                  CommandParameter="ModifiedDesc" />
+                                    </MenuItem>
                                     <Separator IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalDeletable}" />
                                     <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).LocalDeleteMenuHeader}"
                                               Foreground="#FF6B6B"
@@ -429,7 +470,7 @@
                                  DoubleTapped="OnRemoteListDoubleTapped">
                             <ListBox.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="Transfer"
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoteTransferMenuHeader}"
                                               IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteTransferable}"
                                               Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).TransferRemoteEntryCommand}"
                                               CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
@@ -447,6 +488,47 @@
                                     <Separator />
                                     <MenuItem Header="Refresh Remote"
                                               Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RefreshRemoteCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="Sort By">
+                                        <MenuItem Header="Name (Ascending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="RemoteSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsRemoteSortNameAsc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetRemoteSortCommand}"
+                                                  CommandParameter="NameAsc" />
+                                        <MenuItem Header="Name (Descending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="RemoteSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsRemoteSortNameDesc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetRemoteSortCommand}"
+                                                  CommandParameter="NameDesc" />
+                                        <Separator />
+                                        <MenuItem Header="Extension (Ascending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="RemoteSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsRemoteSortExtensionAsc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetRemoteSortCommand}"
+                                                  CommandParameter="ExtensionAsc" />
+                                        <MenuItem Header="Extension (Descending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="RemoteSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsRemoteSortExtensionDesc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetRemoteSortCommand}"
+                                                  CommandParameter="ExtensionDesc" />
+                                        <Separator />
+                                        <MenuItem Header="Modified Date (Ascending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="RemoteSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsRemoteSortModifiedAsc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetRemoteSortCommand}"
+                                                  CommandParameter="ModifiedAsc" />
+                                        <MenuItem Header="Modified Date (Descending)"
+                                                  ToggleType="Radio"
+                                                  GroupName="RemoteSort"
+                                                  IsChecked="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsRemoteSortModifiedDesc, Mode=OneWay}"
+                                                  Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SetRemoteSortCommand}"
+                                                  CommandParameter="ModifiedDesc" />
+                                    </MenuItem>
                                     <Separator IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteDeletable}" />
                                     <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoteDeleteMenuHeader}"
                                               Foreground="#FF6B6B"
@@ -457,7 +539,7 @@
                             </ListBox.ContextMenu>
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="models:FileBrowserEntry">
-                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="2,2">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="10" Margin="2,2">
                                         <Panel Grid.Column="0" Width="16" Height="16" VerticalAlignment="Center">
                                             <PathIcon Data="{StaticResource IconArrowUp}" IsVisible="{Binding IsParentLink}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
                                             <PathIcon Data="{StaticResource IconFolder}" IsVisible="{Binding IsFolder}" Width="15" Height="15" Foreground="{DynamicResource PrimaryBrush}" />
@@ -476,6 +558,11 @@
                                         <TextBlock Grid.Column="3"
                                                    Classes="mono-sm"
                                                    Text="{Binding SizeDisplay}"
+                                                   Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="4"
+                                                   Classes="mono-sm"
+                                                   Text="{Binding ModifiedDisplay}"
                                                    Foreground="{DynamicResource OnSurfaceVariantBrush}"
                                                    VerticalAlignment="Center" />
                                     </Grid>
@@ -517,6 +604,16 @@
                                            Text="{Binding TransferBatchBadge}"
                                            Foreground="{DynamicResource PrimaryBrush}" />
                             </Border>
+                            <Border IsVisible="{Binding HasQueuedTransfers}"
+                                    Background="{DynamicResource SurfaceHighBrush}"
+                                    BorderBrush="{DynamicResource PrimaryBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="8,2">
+                                <TextBlock Classes="mono-sm"
+                                           Text="{Binding QueuedTransfersBadgeText}"
+                                           Foreground="{DynamicResource PrimaryBrush}" />
+                            </Border>
                             <TextBlock Classes="mono-sm"
                                        Text="{Binding TransferRouteSummary}"
                                        Foreground="{DynamicResource OnSurfaceVariantBrush}"
@@ -524,12 +621,20 @@
                                        VerticalAlignment="Center" />
                         </StackPanel>
 
-                        <Button Grid.Column="1"
-                                Classes="danger"
-                                MinHeight="32"
-                                Padding="12,4"
-                                Content="Cancel Batch"
-                                Command="{Binding CancelTransferCommand}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="pill"
+                                    IsVisible="{Binding HasQueuedTransfers}"
+                                    MinHeight="32"
+                                    Padding="12,4"
+                                    Content="Clear Queue"
+                                    Command="{Binding ClearTransferQueueCommand}" />
+                            <Button Classes="danger"
+                                    MinHeight="32"
+                                    Padding="12,4"
+                                    Content="Cancel"
+                                    ToolTip.Tip="Cancel current transfer"
+                                    Command="{Binding CancelTransferCommand}" />
+                        </StackPanel>
                     </Grid>
 
                     <StackPanel Spacing="8">
@@ -589,6 +694,74 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </StackPanel>
+
+                    <!-- Queued Transfers List -->
+                    <Border IsVisible="{Binding HasQueuedTransfers}"
+                            Background="{DynamicResource SurfaceLowBrush}"
+                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="8,6">
+                        <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{Binding QueuedTransfers}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Spacing="4" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="models:SftpTransferQueueItem">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                                            <Panel Grid.Column="0" Width="14" Height="14" VerticalAlignment="Center">
+                                                <PathIcon Data="{StaticResource IconUpload}"
+                                                          IsVisible="{Binding IsUpload}"
+                                                          Width="12"
+                                                          Height="12"
+                                                          Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <PathIcon Data="{StaticResource IconDownload}"
+                                                          IsVisible="{Binding !IsUpload}"
+                                                          Width="12"
+                                                          Height="12"
+                                                          Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                            </Panel>
+                                            <TextBlock Grid.Column="1"
+                                                       Classes="mono-sm"
+                                                       FontSize="11"
+                                                       Text="{Binding Name}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2"
+                                                       Classes="mono-sm"
+                                                       FontSize="10"
+                                                       Text="{Binding RouteSummary}"
+                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       MaxWidth="320"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="3"
+                                                       Classes="mono-sm"
+                                                       FontSize="11"
+                                                       Text="{Binding SizeDisplay}"
+                                                       Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                       VerticalAlignment="Center" />
+                                            <Button Grid.Column="4"
+                                                    Classes="pill"
+                                                    Width="22"
+                                                    Height="22"
+                                                    MinWidth="22"
+                                                    MinHeight="22"
+                                                    Padding="0"
+                                                    ToolTip.Tip="Remove from queue"
+                                                    Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoveQueuedTransferCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                            </Button>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
                 </StackPanel>
             </Border>
         </Grid>

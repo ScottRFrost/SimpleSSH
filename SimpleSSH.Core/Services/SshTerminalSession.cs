@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net.Sockets;
 using System.Text;
 using Renci.SshNet;
 using Renci.SshNet.Common;
@@ -20,6 +21,7 @@ public sealed class SshTerminalSession : IDisposable
     private readonly Lock _writeSync = new();
 
     private SharedSshConnection? _sharedConnection;
+    private SshConnectionProfile? _lastEffectiveProfile;
     private string? _activeConnectionKey;
     private string? _profileFallbackPassword;
     private ShellStream? _shellStream;
@@ -98,6 +100,14 @@ public sealed class SshTerminalSession : IDisposable
         _viewportRows = clampedRows;
         _viewportWidthPx = clampedWidth;
         _viewportHeightPx = clampedHeight;
+
+        if (_lastEffectiveProfile is { } savedProfile)
+        {
+            savedProfile.Columns = (int)clampedCols;
+            savedProfile.Rows = (int)clampedRows;
+            savedProfile.TerminalWidthPixels = (int)clampedWidth;
+            savedProfile.TerminalHeightPixels = (int)clampedHeight;
+        }
 
         _buffer.Resize((int)clampedCols, (int)clampedRows);
         if (gridChanged)
@@ -260,8 +270,11 @@ public sealed class SshTerminalSession : IDisposable
                 promptCallback);
 
             _sharedConnection = connection;
+            _lastEffectiveProfile = effectiveProfile.Clone();
             _activeConnectionKey = connection.Key;
             connection.ConnectionLost += OnSharedConnectionLost;
+            connection.ConnectionReconnecting += OnSharedConnectionReconnecting;
+            connection.ConnectionReconnected += OnSharedConnectionReconnected;
 
             ServerBanner = string.IsNullOrWhiteSpace(connection.Client?.ConnectionInfo.ServerVersion)
                 ? "SSH-2.0"
@@ -350,6 +363,20 @@ public sealed class SshTerminalSession : IDisposable
                 }
                 activeStream.Write(rented, 0, encodedLength);
                 activeStream.Flush();
+            }
+        }
+        catch (Exception ex) when (ex is SshConnectionException or IOException or ObjectDisposedException or SocketException)
+        {
+            ClearPasswordPromptState();
+            if (_sharedConnection is { } conn)
+            {
+                _connectionManager.NotifyConnectionSuspectedDead(conn, ex.Message);
+            }
+            else
+            {
+                _state = SessionState.Error;
+                AppendLine($"\n[Input Error] {ex.Message}");
+                StateChanged?.Invoke(this, (SessionState.Error, ex.Message));
             }
         }
         catch (Exception ex)
@@ -529,14 +556,116 @@ public sealed class SshTerminalSession : IDisposable
 
     private void OnShellErrorOccurred(object? sender, ExceptionEventArgs e)
     {
+        if (!ReferenceEquals(sender, _shellStream) || _sharedConnection is { IsReconnecting: true })
+        {
+            return;
+        }
+
+        if (_sharedConnection is { } conn && !conn.IsConnected)
+        {
+            _connectionManager.NotifyConnectionSuspectedDead(conn, e.Exception.Message);
+            return;
+        }
+
         AppendLine($"\n[Shell Error] {e.Exception.Message}");
         _ = HandleUnexpectedStreamEndAsync(SessionState.Error, e.Exception.Message);
     }
 
     private void OnShellClosed(object? sender, EventArgs e)
     {
+        if (!ReferenceEquals(sender, _shellStream) || _sharedConnection is { IsReconnecting: true })
+        {
+            return;
+        }
+
+        if (_sharedConnection is { } conn && !conn.IsConnected)
+        {
+            _connectionManager.NotifyConnectionSuspectedDead(conn, "SSH connection closed.");
+            return;
+        }
+
         AppendLine("\n[Remote shell closed]");
         _ = HandleUnexpectedStreamEndAsync(SessionState.Disconnected, string.Empty);
+    }
+
+    private void OnSharedConnectionReconnecting(object? sender, string reason)
+    {
+        ClearPasswordPromptState();
+        var oldStream = Interlocked.Exchange(ref _shellStream, null);
+        if (oldStream is not null)
+        {
+            oldStream.DataReceived -= OnShellDataReceived;
+            oldStream.ErrorOccurred -= OnShellErrorOccurred;
+            oldStream.Closed -= OnShellClosed;
+            try { oldStream.Dispose(); } catch { }
+        }
+    }
+
+    private void OnSharedConnectionReconnected(object? sender, EventArgs e)
+    {
+        _ = ReopenStreamAfterReconnectAsync();
+    }
+
+    private async Task ReopenStreamAfterReconnectAsync()
+    {
+        if (_disposed || _sharedConnection is not { } conn || _lastEffectiveProfile is not { } baseProfile)
+        {
+            return;
+        }
+
+        var profileCopy = baseProfile.Clone();
+        if (_viewportCols >= 20 && _viewportRows >= 5)
+        {
+            profileCopy.Columns = (int)_viewportCols;
+            profileCopy.Rows = (int)_viewportRows;
+            profileCopy.TerminalWidthPixels = (int)_viewportWidthPx;
+            profileCopy.TerminalHeightPixels = (int)_viewportHeightPx;
+        }
+
+        try
+        {
+            var newStream = await _connectionManager.ReopenTerminalStreamAsync(conn, profileCopy, TerminalId, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (_disposed || !ReferenceEquals(_sharedConnection, conn))
+            {
+                try { newStream.Dispose(); } catch { }
+                return;
+            }
+
+            var previous = Interlocked.Exchange(ref _shellStream, newStream);
+            if (previous is not null)
+            {
+                previous.DataReceived -= OnShellDataReceived;
+                previous.ErrorOccurred -= OnShellErrorOccurred;
+                previous.Closed -= OnShellClosed;
+                try { previous.Dispose(); } catch { }
+            }
+
+            _state = SessionState.Connected;
+            newStream.DataReceived += OnShellDataReceived;
+            newStream.ErrorOccurred += OnShellErrorOccurred;
+            newStream.Closed += OnShellClosed;
+
+            if (_viewportCols >= 20 && _viewportRows >= 5)
+            {
+                Resize(_viewportCols, _viewportRows, _viewportWidthPx, _viewportHeightPx);
+            }
+
+            DrainShellStream(newStream);
+            StateChanged?.Invoke(this, (SessionState.Connected, string.Empty));
+        }
+        catch (OperationCanceledException)
+        {
+            // Terminal lease was released concurrently.
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && ReferenceEquals(_sharedConnection, conn))
+            {
+                _connectionManager.NotifyConnectionSuspectedDead(conn, ex.Message);
+            }
+        }
     }
 
     private void OnSharedConnectionLost(object? sender, string reason)
@@ -562,6 +691,8 @@ public sealed class SshTerminalSession : IDisposable
         if (conn is not null)
         {
             conn.ConnectionLost -= OnSharedConnectionLost;
+            conn.ConnectionReconnecting -= OnSharedConnectionReconnecting;
+            conn.ConnectionReconnected -= OnSharedConnectionReconnected;
         }
 
         if (stream is not null)
@@ -594,6 +725,8 @@ public sealed class SshTerminalSession : IDisposable
         if (conn is not null)
         {
             conn.ConnectionLost -= OnSharedConnectionLost;
+            conn.ConnectionReconnecting -= OnSharedConnectionReconnecting;
+            conn.ConnectionReconnected -= OnSharedConnectionReconnected;
         }
 
         if (stream is not null)
