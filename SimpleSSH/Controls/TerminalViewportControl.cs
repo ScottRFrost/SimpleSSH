@@ -22,6 +22,8 @@ namespace SimpleSSH.Controls;
 public sealed class TerminalViewportControl : Control
 {
     private const long RedrawCoalesceMs = 16;
+    private const long SyncOutputDeferMs = 100;
+    private const long MultiClickThresholdMs = 400;
 
     public static readonly StyledProperty<SshTabViewModel?> TabProperty =
         AvaloniaProperty.Register<TerminalViewportControl, SshTabViewModel?>(nameof(Tab));
@@ -43,6 +45,11 @@ public sealed class TerminalViewportControl : Control
     private bool _isDraggingSelection;
     private int _pressedMouseButton = -1;
     private (int Row, int Col)? _lastReportedMouseCell;
+    private long _lastClickTickMs;
+    private (int Row, int Col) _lastClickCell = (-1, -1);
+    private int _clickCount;
+    private TerminalHyperlinkSpan? _hoveredHyperlink;
+    private volatile TerminalBuffer? _observedBuffer;
 
     static TerminalViewportControl()
     {
@@ -126,6 +133,12 @@ public sealed class TerminalViewportControl : Control
             return;
         }
 
+        if (!immediate && _observedBuffer?.IsSynchronizedOutputActive == true)
+        {
+            _ = DelayedFlushAsync((int)SyncOutputDeferMs);
+            return;
+        }
+
         var elapsed = Environment.TickCount64 - Volatile.Read(ref _lastRedrawTickMs);
         if (immediate || elapsed >= RedrawCoalesceMs)
         {
@@ -181,7 +194,7 @@ public sealed class TerminalViewportControl : Control
     public async void HandleKeyDown(KeyEventArgs e)
     {
         var tab = Tab;
-        if (tab is not { ShowTerminalView: true, IsConnected: true, IsAuthPromptVisible: false })
+        if (tab is not { ShowTerminalView: true, IsAuthPromptVisible: false })
         {
             return;
         }
@@ -191,12 +204,26 @@ public sealed class TerminalViewportControl : Control
         var shift = mods.HasFlag(KeyModifiers.Shift);
         var alt = mods.HasFlag(KeyModifiers.Alt);
 
+        if (ctrl && shift && e.Key == Key.F)
+        {
+            e.Handled = true;
+            tab.OpenTerminalSearchCommand.Execute(null);
+            return;
+        }
+
         if (ctrl && shift && e.Key == Key.C)
         {
             e.Handled = true;
             await CopySelectionOrBufferAsync();
             return;
         }
+
+        if (!tab.IsConnected)
+        {
+            return;
+        }
+
+        var kittyFlags = tab.Buffer.KittyKeyboardFlags;
 
         if (ctrl && shift && e.Key == Key.V)
         {
@@ -215,14 +242,28 @@ public sealed class TerminalViewportControl : Control
             return;
         }
 
-        // Ctrl combinations
+        // Ctrl combinations (with Kitty keyboard disambiguation when flag 1 is active)
         if (ctrl && !alt)
         {
             if (e.Key is >= Key.A and <= Key.Z)
             {
                 e.Handled = true;
                 var letter = (char)('A' + (e.Key - Key.A));
-                tab.SendRawInput(TerminalInputEncoder.EncodeCtrlLetter(letter));
+                if ((kittyFlags & 1) != 0 && (shift || letter is 'I' or 'M'))
+                {
+                    tab.SendRawInput(TerminalInputEncoder.EncodeKittyCodePoint(char.ToLowerInvariant(letter), shift, alt: false, ctrl: true));
+                }
+                else
+                {
+                    tab.SendRawInput(TerminalInputEncoder.EncodeCtrlLetter(letter));
+                }
+                return;
+            }
+
+            if ((kittyFlags & 1) != 0 && e.Key == Key.OemOpenBrackets)
+            {
+                e.Handled = true;
+                tab.SendRawInput(TerminalInputEncoder.EncodeKittyCodePoint('[', shift, alt: false, ctrl: true));
                 return;
             }
 
@@ -277,7 +318,7 @@ public sealed class TerminalViewportControl : Control
         }
 
         var mappedKey = MapTerminalKey(e.Key);
-        var sequence = TerminalInputEncoder.EncodeSpecialKey(mappedKey, tab.Buffer.ApplicationCursorKeys, shift, alt, ctrl);
+        var sequence = TerminalInputEncoder.EncodeSpecialKey(mappedKey, tab.Buffer.ApplicationCursorKeys, shift, alt, ctrl, kittyFlags);
         if (sequence is not null)
         {
             e.Handled = true;
@@ -318,16 +359,38 @@ public sealed class TerminalViewportControl : Control
         tab.SendRawInput(text);
     }
 
+    protected override void OnGotFocus(FocusChangedEventArgs e)
+    {
+        base.OnGotFocus(e);
+        if (Tab is { IsConnected: true } tab && tab.Buffer.FocusReportingEnabled)
+        {
+            tab.SendRawInput("\x1b[I");
+        }
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        if (Tab is { IsConnected: true } tab && tab.Buffer.FocusReportingEnabled)
+        {
+            tab.SendRawInput("\x1b[O");
+        }
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        var snapshot = Tab?.Buffer.CaptureRenderSnapshot(Tab.ScrollOffset);
+        var tab = Tab;
+        var snapshot = tab?.Buffer.CaptureRenderSnapshot(tab.ScrollOffset);
         context.Custom(new TerminalDrawOperation(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
             _renderer,
             snapshot,
             _selectionStart,
-            _selectionEnd));
+            _selectionEnd,
+            tab?.TerminalSearchMatches,
+            tab?.CurrentSearchMatchIndex ?? -1,
+            _hoveredHyperlink));
     }
 
     protected override async void OnPointerPressed(PointerPressedEventArgs e)
@@ -389,6 +452,59 @@ public sealed class TerminalViewportControl : Control
 
         if (props.IsLeftButtonPressed)
         {
+            var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            if (ctrl)
+            {
+                var link = tab.Buffer.GetHyperlinkSpanAt(cell.Row, cell.Col, tab.ScrollOffset);
+                if (link is { } span && Uri.TryCreate(span.Uri, UriKind.Absolute, out var uri))
+                {
+                    var topLevel = TopLevel.GetTopLevel(this);
+                    if (topLevel is not null)
+                    {
+                        _ = topLevel.Launcher.LaunchUriAsync(uri);
+                    }
+                    return;
+                }
+            }
+
+            var now = Environment.TickCount64;
+            if (now - _lastClickTickMs <= MultiClickThresholdMs && _lastClickCell == cell)
+            {
+                _clickCount = Math.Min(3, _clickCount + 1);
+            }
+            else
+            {
+                _clickCount = 1;
+            }
+            _lastClickTickMs = now;
+            _lastClickCell = cell;
+
+            if (_clickCount == 2)
+            {
+                var (startCol, endCol) = tab.Buffer.GetWordBoundsAt(cell.Row, cell.Col, tab.ScrollOffset);
+                _isDraggingSelection = false;
+                _selectionStart = (cell.Row, startCol);
+                _selectionEnd = (cell.Row, endCol);
+                RequestRedraw(immediate: true);
+                var selected = tab.Buffer.GetSelectedText(cell.Row, startCol, cell.Row, endCol, tab.ScrollOffset);
+                var gen = Interlocked.Increment(ref _selectionGeneration);
+                _ = CopySelectionAndFlashClearAsync(selected, gen);
+                return;
+            }
+
+            if (_clickCount == 3)
+            {
+                var (startCol, endCol) = tab.Buffer.GetLineBoundsAt(cell.Row, tab.ScrollOffset);
+                _isDraggingSelection = false;
+                _selectionStart = (cell.Row, startCol);
+                _selectionEnd = (cell.Row, endCol);
+                RequestRedraw(immediate: true);
+                var selected = tab.Buffer.GetSelectedText(cell.Row, startCol, cell.Row, endCol, tab.ScrollOffset);
+                var gen = Interlocked.Increment(ref _selectionGeneration);
+                _ = CopySelectionAndFlashClearAsync(selected, gen);
+                return;
+            }
+
             Interlocked.Increment(ref _selectionGeneration);
             _isDraggingSelection = true;
             _selectionStart = cell;
@@ -423,6 +539,17 @@ public sealed class TerminalViewportControl : Control
                 RequestRedraw(immediate: true);
             }
             return;
+        }
+
+        // OSC 8 hyperlink hover underline when holding Ctrl
+        var nextHover = e.KeyModifiers.HasFlag(KeyModifiers.Control)
+            ? tab.Buffer.GetHyperlinkSpanAt(cell.Row, cell.Col, tab.ScrollOffset)
+            : null;
+        if (nextHover != _hoveredHyperlink)
+        {
+            _hoveredHyperlink = nextHover;
+            Cursor = new Cursor(nextHover is not null ? StandardCursorType.Hand : StandardCursorType.Ibeam);
+            RequestRedraw(immediate: true);
         }
 
         var tracking = tab.Buffer.MouseTrackingMode;
@@ -510,6 +637,17 @@ public sealed class TerminalViewportControl : Control
         Focus();
     }
 
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        if (_hoveredHyperlink is not null)
+        {
+            _hoveredHyperlink = null;
+            Cursor = new Cursor(StandardCursorType.Ibeam);
+            RequestRedraw(immediate: true);
+        }
+    }
+
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
@@ -585,20 +723,46 @@ public sealed class TerminalViewportControl : Control
         if (_observedTab is not null)
         {
             _observedTab.TerminalOutputUpdated += OnTerminalOutputUpdated;
+            _observedTab.SearchStateChanged += OnSearchStateChanged;
             _observedTab.PropertyChanged += OnObservedTabPropertyChanged;
+            _observedBuffer = _observedTab.Buffer;
+            _observedBuffer.SynchronizedOutputEnded += OnSynchronizedOutputEnded;
         }
     }
 
     private void DetachFromTab()
     {
+        if (_observedBuffer is not null)
+        {
+            _observedBuffer.SynchronizedOutputEnded -= OnSynchronizedOutputEnded;
+            _observedBuffer = null;
+        }
+
+        if (_hoveredHyperlink is not null)
+        {
+            _hoveredHyperlink = null;
+            Cursor = new Cursor(StandardCursorType.Ibeam);
+        }
+
         if (_observedTab is null)
         {
             return;
         }
 
         _observedTab.TerminalOutputUpdated -= OnTerminalOutputUpdated;
+        _observedTab.SearchStateChanged -= OnSearchStateChanged;
         _observedTab.PropertyChanged -= OnObservedTabPropertyChanged;
         _observedTab = null;
+    }
+
+    private void OnSearchStateChanged(object? sender, EventArgs e)
+    {
+        RequestRedraw(immediate: true);
+    }
+
+    private void OnSynchronizedOutputEnded()
+    {
+        RequestRedraw(immediate: true);
     }
 
     private void OnTerminalOutputUpdated(object? sender, EventArgs e)
@@ -631,6 +795,11 @@ public sealed class TerminalViewportControl : Control
 
         var cols = (uint)Math.Clamp((int)Math.Floor(usableWidth / Math.Max(1f, _renderer.CellWidth)), 20, 400);
         var rows = (uint)Math.Clamp((int)Math.Floor(usableHeight / Math.Max(1f, _renderer.CellHeight)), 5, 200);
+        Tab?.Buffer.SetPixelMetrics(
+            (int)Math.Round(width),
+            (int)Math.Round(height),
+            Math.Max(1, (int)MathF.Round(_renderer.CellWidth)),
+            Math.Max(1, (int)MathF.Round(_renderer.CellHeight)));
         Tab?.ResizeTerminal(cols, rows, (uint)width, (uint)height);
     }
 
@@ -778,19 +947,28 @@ public sealed class TerminalViewportControl : Control
         private readonly TerminalRenderSnapshot? _snapshot;
         private readonly (int Row, int Col)? _selStart;
         private readonly (int Row, int Col)? _selEnd;
+        private readonly IReadOnlyList<TerminalSearchMatch>? _searchMatches;
+        private readonly int _activeSearchMatchIndex;
+        private readonly TerminalHyperlinkSpan? _hoveredHyperlink;
 
         public TerminalDrawOperation(
             Rect bounds,
             TerminalSkiaRenderer renderer,
             TerminalRenderSnapshot? snapshot,
             (int Row, int Col)? selStart,
-            (int Row, int Col)? selEnd)
+            (int Row, int Col)? selEnd,
+            IReadOnlyList<TerminalSearchMatch>? searchMatches,
+            int activeSearchMatchIndex,
+            TerminalHyperlinkSpan? hoveredHyperlink)
         {
             Bounds = bounds;
             _renderer = renderer;
             _snapshot = snapshot;
             _selStart = selStart;
             _selEnd = selEnd;
+            _searchMatches = searchMatches;
+            _activeSearchMatchIndex = activeSearchMatchIndex;
+            _hoveredHyperlink = hoveredHyperlink;
         }
 
         public Rect Bounds { get; }
@@ -819,7 +997,16 @@ public sealed class TerminalViewportControl : Control
             }
 
             canvas.Save();
-            _renderer.Draw(canvas, (float)Bounds.Width, (float)Bounds.Height, _snapshot, _selStart, _selEnd);
+            _renderer.Draw(
+                canvas,
+                (float)Bounds.Width,
+                (float)Bounds.Height,
+                _snapshot,
+                _selStart,
+                _selEnd,
+                _searchMatches,
+                _activeSearchMatchIndex,
+                _hoveredHyperlink);
             canvas.Restore();
         }
     }

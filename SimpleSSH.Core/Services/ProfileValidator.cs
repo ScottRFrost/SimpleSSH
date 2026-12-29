@@ -48,7 +48,19 @@ public static class ProfileValidator
         bool TrustAllHostKeys,
         string ExpectedHostKeyFingerprint,
         List<SshPortForwardRule> PortForwards,
-        DateTimeOffset? LastConnected);
+        DateTimeOffset? LastConnected,
+        Guid? JumpHostProfileId = null,
+        bool AllowOsc52Write = true,
+        bool AllowOsc52Read = false,
+        bool EnableDynamicTitle = true,
+        bool EnableSynchronizedOutput = true,
+        bool EnableFocusReporting = true,
+        bool EnableKittyKeyboard = true,
+        bool EnableHyperlinks = true,
+        bool EnableBellAndNotifications = true,
+        bool EnablePtyUtf8Mode = true,
+        bool EnableTcpKeepAlive = true,
+        bool EnableActiveConnectionProbe = true);
 
     public static (SshConnectionProfile? Profile, string Error) ValidateAndBuildProfile(ProfileInput input)
     {
@@ -95,6 +107,13 @@ public static class ProfileValidator
             return (null, "At least one encryption, key exchange, host key, and HMAC algorithm must be selected.");
         }
 
+        if (input.JumpHostProfileId.HasValue &&
+            input.ProfileId != Guid.Empty &&
+            input.JumpHostProfileId.Value == input.ProfileId)
+        {
+            return (null, "A profile cannot use itself as its own SSH jump host.");
+        }
+
         var profileName = string.IsNullOrWhiteSpace(input.Name)
             ? $"{trimmedUser}@{trimmedHost}"
             : input.Name.Trim();
@@ -126,12 +145,24 @@ public static class ProfileValidator
             ProxyPort = input.ProxyPort is > 0 and <= 65535 ? input.ProxyPort : 1080,
             ProxyUsername = input.ProxyUsername.Trim(),
             ProxyPassword = input.ProxyPassword ?? string.Empty,
+            JumpHostProfileId = input.JumpHostProfileId,
             TerminalName = string.IsNullOrWhiteSpace(input.TerminalName) ? "xterm-256color" : input.TerminalName.Trim(),
             Columns = Math.Clamp(input.Columns, 20, 500),
             Rows = Math.Clamp(input.Rows, 5, 200),
             TerminalWidthPixels = Math.Clamp(input.TerminalWidthPixels, 100, 7680),
             TerminalHeightPixels = Math.Clamp(input.TerminalHeightPixels, 100, 4320),
             ShellBufferSize = Math.Clamp(input.ShellBufferSize, 512, 65536),
+            AllowOsc52Write = input.AllowOsc52Write,
+            AllowOsc52Read = input.AllowOsc52Read,
+            EnableDynamicTitle = input.EnableDynamicTitle,
+            EnableSynchronizedOutput = input.EnableSynchronizedOutput,
+            EnableFocusReporting = input.EnableFocusReporting,
+            EnableKittyKeyboard = input.EnableKittyKeyboard,
+            EnableHyperlinks = input.EnableHyperlinks,
+            EnableBellAndNotifications = input.EnableBellAndNotifications,
+            EnablePtyUtf8Mode = input.EnablePtyUtf8Mode,
+            EnableTcpKeepAlive = input.EnableTcpKeepAlive,
+            EnableActiveConnectionProbe = input.EnableActiveConnectionProbe,
             EnabledEncryptions = [.. input.EnabledEncryptions],
             EnabledKeyExchangeAlgorithms = [.. input.EnabledKeyExchangeAlgorithms],
             EnabledHostKeyAlgorithms = [.. input.EnabledHostKeyAlgorithms],

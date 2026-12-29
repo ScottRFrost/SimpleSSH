@@ -37,6 +37,9 @@ public sealed class TerminalSkiaRenderer : IDisposable
     private readonly SKPaint _strokePaint;
     private readonly SKPaint _textPaint;
     private readonly SKPath _cornerPath = new();
+    private readonly SKPath _curlPath = new();
+    private readonly SKPathEffect _dottedEffect = SKPathEffect.CreateDash([1.5f, 2.0f], 0f);
+    private readonly SKPathEffect _dashedEffect = SKPathEffect.CreateDash([4.0f, 3.0f], 0f);
     private char[] _runChars = new char[256];
     private readonly Dictionary<long, (SKFont? Font, SKTypeface? Typeface)> _fallbackFontCache = new(128);
 
@@ -128,7 +131,10 @@ public sealed class TerminalSkiaRenderer : IDisposable
         float height,
         TerminalRenderSnapshot? snapshot,
         (int Row, int Col)? selectionStart,
-        (int Row, int Col)? selectionEnd)
+        (int Row, int Col)? selectionEnd,
+        IReadOnlyList<TerminalSearchMatch>? searchMatches = null,
+        int activeSearchMatchIndex = -1,
+        TerminalHyperlinkSpan? hoveredHyperlink = null)
     {
         if (_disposed)
         {
@@ -222,12 +228,40 @@ public sealed class TerminalSkiaRenderer : IDisposable
             }
         }
 
+        // Pass 1b: Search match highlights across scrollback and live screen
+        if (searchMatches is { Count: > 0 })
+        {
+            var firstVirtualRow = snapshot.IsAlternateScreen ? 0 : snapshot.ScrollbackCount - snapshot.ScrollOffset;
+            var lastVirtualRow = firstVirtualRow + rows - 1;
+            var normalMatchColor = new SKColor(0xF7, 0xC9, 0x48, 0x60);
+            var activeMatchColor = new SKColor(0xFF, 0xA8, 0x26, 0xB8);
+
+            for (var i = 0; i < searchMatches.Count; i++)
+            {
+                var match = searchMatches[i];
+                if (match.VirtualRow < firstVirtualRow || match.VirtualRow > lastVirtualRow)
+                {
+                    continue;
+                }
+
+                var vr = match.VirtualRow - firstVirtualRow;
+                var mx = PaddingX + match.StartCol * cw;
+                var my = PaddingY + vr * ch;
+                var mw = match.Length * cw;
+                _fillPaint.Color = i == activeSearchMatchIndex ? activeMatchColor : normalMatchColor;
+                canvas.DrawRect(mx, my, mw, ch, _fillPaint);
+            }
+        }
+
         // Pass 2: Glyphs (ASCII runs, vector Box Drawing / Block Elements / Braille, fallback Unicode) & decorations
         for (var r = 0; r < rows; r++)
         {
             var y = PaddingY + r * ch;
             var baselineY = y + _baselineOffset;
             var rowOffset = r * cols;
+            var isHoveredRow = hoveredHyperlink is { } hl && hl.Row == r;
+            var hlStart = isHoveredRow ? hoveredHyperlink!.Value.StartCol : -1;
+            var hlEnd = isHoveredRow ? hoveredHyperlink!.Value.EndCol : -1;
             var c = 0;
 
             while (c < cols)
@@ -242,10 +276,19 @@ public sealed class TerminalSkiaRenderer : IDisposable
                 var cp = cell.CodePoint;
                 var attr = cell.Attributes;
                 var (fgRgb, bgRgb) = TerminalColorPalette.ResolveRgb(attr);
-                var hasUnderline = (attr.Style & CellStyleFlags.Underline) != 0;
+                var isHoveredLink = isHoveredRow && c >= hlStart && c <= hlEnd;
+                var ulStyle = isHoveredLink && attr.Underline == UnderlineStyle.None
+                    ? UnderlineStyle.Straight
+                    : attr.Underline;
+                var hasUnderline = ulStyle != UnderlineStyle.None || (attr.Style & CellStyleFlags.Underline) != 0;
+                if (hasUnderline && ulStyle == UnderlineStyle.None)
+                {
+                    ulStyle = UnderlineStyle.Straight;
+                }
+                var ulRgb = hasUnderline ? TerminalColorPalette.ResolveUnderlineRgb(attr, fgRgb) : fgRgb;
                 var hasStrike = (attr.Style & CellStyleFlags.Strikethrough) != 0;
 
-                // Group contiguous ASCII characters (0x21..0x7E) sharing foreground & font style
+                // Group contiguous ASCII characters (0x21..0x7E) sharing foreground, font style & underline decoration
                 if (IsFastAsciiDrawable(cp) && fgRgb != bgRgb)
                 {
                     var startCol = c;
@@ -270,9 +313,21 @@ public sealed class TerminalSkiaRenderer : IDisposable
 
                         var (nextFg, nextBg) = TerminalColorPalette.ResolveRgb(next.Attributes);
                         var nextMask = next.Attributes.Style & (CellStyleFlags.Bold | CellStyleFlags.Italic);
+                        var nextHovered = isHoveredRow && c >= hlStart && c <= hlEnd;
+                        var nextUl = nextHovered && next.Attributes.Underline == UnderlineStyle.None
+                            ? UnderlineStyle.Straight
+                            : next.Attributes.Underline;
+                        var nextHasUl = nextUl != UnderlineStyle.None || (next.Attributes.Style & CellStyleFlags.Underline) != 0;
+                        if (nextHasUl && nextUl == UnderlineStyle.None)
+                        {
+                            nextUl = UnderlineStyle.Straight;
+                        }
+                        var nextUlRgb = nextHasUl ? TerminalColorPalette.ResolveUnderlineRgb(next.Attributes, nextFg) : nextFg;
+
                         if (nextFg != fgRgb
                             || nextMask != fontStyleMask
-                            || (next.Attributes.Style & CellStyleFlags.Underline) != (hasUnderline ? CellStyleFlags.Underline : 0)
+                            || nextUl != ulStyle
+                            || nextUlRgb != ulRgb
                             || (next.Attributes.Style & CellStyleFlags.Strikethrough) != (hasStrike ? CellStyleFlags.Strikethrough : 0)
                             || nextFg == nextBg)
                         {
@@ -301,7 +356,7 @@ public sealed class TerminalSkiaRenderer : IDisposable
 
                         if (hasUnderline || hasStrike)
                         {
-                            DrawTextDecorations(canvas, fgColor, runX, y, runLen * cw, ch, hasUnderline, hasStrike);
+                            DrawTextDecorations(canvas, fgColor, OpaqueColor(ulRgb), runX, y, runLen * cw, ch, ulStyle, hasStrike);
                         }
                     }
 
@@ -338,26 +393,46 @@ public sealed class TerminalSkiaRenderer : IDisposable
 
                     if (hasUnderline || hasStrike)
                     {
-                        DrawTextDecorations(canvas, fgColor, cellX, y, cellDrawW, ch, hasUnderline, hasStrike);
+                        DrawTextDecorations(canvas, fgColor, OpaqueColor(ulRgb), cellX, y, cellDrawW, ch, ulStyle, hasStrike);
                     }
                 }
                 else if ((hasUnderline || hasStrike) && fgRgb != bgRgb)
                 {
-                    DrawTextDecorations(canvas, OpaqueColor(fgRgb), cellX, y, cellDrawW, ch, hasUnderline, hasStrike);
+                    DrawTextDecorations(canvas, OpaqueColor(fgRgb), OpaqueColor(ulRgb), cellX, y, cellDrawW, ch, ulStyle, hasStrike);
                 }
 
                 c += Math.Max((byte)1, cell.Width);
             }
         }
 
-        // Pass 3: Cursor bar
+        // Pass 3: Cursor shape (DECSCUSR)
         if (snapshot.CursorVisible && snapshot.CursorRow < rows && snapshot.CursorCol < cols)
         {
             var cx = PaddingX + snapshot.CursorCol * cw;
             var cy = PaddingY + snapshot.CursorRow * ch;
+            var cursorRgb = TerminalColorPalette.CursorRgb;
             _fillPaint.IsAntialias = false;
-            _fillPaint.Color = OpaqueColor(TerminalColorPalette.CursorRgb);
-            canvas.DrawRect(cx, cy + 1f, MathF.Max(2f, MathF.Ceiling(cw * 0.18f)), MathF.Max(2f, ch - 2f), _fillPaint);
+
+            switch (snapshot.CursorStyle)
+            {
+                case CursorStyle.BlinkingBlock:
+                case CursorStyle.SteadyBlock:
+                {
+                    var (cr, cg, cb) = TerminalColorPalette.UnpackRgb(cursorRgb);
+                    _fillPaint.Color = new SKColor(cr, cg, cb, 0x70);
+                    canvas.DrawRect(cx, cy + 1f, MathF.Max(2f, cw), MathF.Max(2f, ch - 2f), _fillPaint);
+                    break;
+                }
+                case CursorStyle.BlinkingUnderline:
+                case CursorStyle.SteadyUnderline:
+                    _fillPaint.Color = OpaqueColor(cursorRgb);
+                    canvas.DrawRect(cx, cy + ch - 3f, MathF.Max(2f, cw), 2.5f, _fillPaint);
+                    break;
+                default:
+                    _fillPaint.Color = OpaqueColor(cursorRgb);
+                    canvas.DrawRect(cx, cy + 1f, MathF.Max(2f, MathF.Ceiling(cw * 0.18f)), MathF.Max(2f, ch - 2f), _fillPaint);
+                    break;
+            }
         }
 
         // Pass 4: Scrollback thumb indicator on right edge
@@ -509,24 +584,72 @@ public sealed class TerminalSkiaRenderer : IDisposable
 
     private void DrawTextDecorations(
         SKCanvas canvas,
-        SKColor color,
+        SKColor fgColor,
+        SKColor ulColor,
         float x,
         float y,
         float w,
         float h,
-        bool underline,
+        UnderlineStyle underlineStyle,
         bool strikethrough)
     {
-        _strokePaint.Color = color;
-        _strokePaint.StrokeWidth = 1f;
-        if (underline)
+        if (underlineStyle != UnderlineStyle.None)
         {
+            _strokePaint.Color = ulColor;
+            _strokePaint.StrokeWidth = 1f;
             var uy = y + h - 2f;
-            canvas.DrawLine(x, uy, x + w, uy, _strokePaint);
+
+            switch (underlineStyle)
+            {
+                case UnderlineStyle.Double:
+                    canvas.DrawLine(x, uy - 1.5f, x + w, uy - 1.5f, _strokePaint);
+                    canvas.DrawLine(x, uy + 0.5f, x + w, uy + 0.5f, _strokePaint);
+                    break;
+
+                case UnderlineStyle.Curly:
+                {
+                    _curlPath.Reset();
+                    const float step = 4f;
+                    const float amp = 1.6f;
+                    var cy = uy - 0.5f;
+                    _curlPath.MoveTo(x, cy);
+                    var cx = x;
+                    var up = true;
+                    while (cx < x + w)
+                    {
+                        var nextX = MathF.Min(cx + step, x + w);
+                        var midX = (cx + nextX) * 0.5f;
+                        _curlPath.QuadTo(midX, up ? cy - amp : cy + amp, nextX, cy);
+                        cx = nextX;
+                        up = !up;
+                    }
+                    canvas.DrawPath(_curlPath, _strokePaint);
+                    break;
+                }
+
+                case UnderlineStyle.Dotted:
+                    _strokePaint.PathEffect = _dottedEffect;
+                    canvas.DrawLine(x, uy, x + w, uy, _strokePaint);
+                    _strokePaint.PathEffect = null;
+                    break;
+
+                case UnderlineStyle.Dashed:
+                    _strokePaint.PathEffect = _dashedEffect;
+                    canvas.DrawLine(x, uy, x + w, uy, _strokePaint);
+                    _strokePaint.PathEffect = null;
+                    break;
+
+                default:
+                    canvas.DrawLine(x, uy, x + w, uy, _strokePaint);
+                    break;
+            }
         }
 
         if (strikethrough)
         {
+            _strokePaint.Color = fgColor;
+            _strokePaint.StrokeWidth = 1f;
+            _strokePaint.PathEffect = null;
             var sy = y + h * 0.52f;
             canvas.DrawLine(x, sy, x + w, sy, _strokePaint);
         }
@@ -913,6 +1036,9 @@ public sealed class TerminalSkiaRenderer : IDisposable
         _strokePaint.Dispose();
         _textPaint.Dispose();
         _cornerPath.Dispose();
+        _curlPath.Dispose();
+        _dottedEffect.Dispose();
+        _dashedEffect.Dispose();
         foreach (var entry in _fallbackFontCache.Values)
         {
             entry.Font?.Dispose();

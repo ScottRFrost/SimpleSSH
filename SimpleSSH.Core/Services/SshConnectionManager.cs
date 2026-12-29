@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,6 +10,8 @@ using SimpleSSH.Core.Security;
 using SimpleSSH.Core.Terminal;
 
 namespace SimpleSSH.Core.Services;
+
+public sealed record RemoteCommandResult(int ExitStatus, string StdOut, string StdErr, TimeSpan Duration);
 
 /// <summary>
 /// Represents a single shared SSH.NET client connection and its active terminal/port-forward leases.
@@ -28,6 +31,10 @@ public sealed class SharedSshConnection
 
     public SshClient? Client { get; set; }
 
+    internal IDisposable? JumpTunnelLease { get; set; }
+
+    internal IDisposable? TransportLease { get; set; }
+
     public SshConnectionProfile? LastProfile { get; set; }
 
     public int KeepAliveIntervalSeconds { get; set; } = AppSettings.DefaultKeepAliveIntervalSeconds;
@@ -36,7 +43,24 @@ public sealed class SharedSshConnection
 
     public DateTimeOffset LastProbeUtc { get; set; } = DateTimeOffset.UtcNow;
 
+    public DateTimeOffset LastActivityUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public int ConsecutiveProbeFailures { get; set; }
+
+    public DateTimeOffset NextProbeRetryUtc { get; set; } = DateTimeOffset.MinValue;
+
+    public bool EnableActiveConnectionProbe { get; set; } = true;
+
     public int ProbeInProgress;
+
+    public void RecordActivity()
+    {
+        lock (SyncRoot)
+        {
+            LastActivityUtc = DateTimeOffset.UtcNow;
+            ConsecutiveProbeFailures = 0;
+        }
+    }
 
     public volatile bool IsReconnecting;
 
@@ -106,8 +130,10 @@ public sealed class SshConnectionManager : IDisposable
 {
     public const int DefaultKeepAliveSeconds = AppSettings.DefaultKeepAliveIntervalSeconds;
     public const int MaxKeepAliveSeconds = 3600;
-    public static readonly TimeSpan ActiveProbeInterval = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan ActiveProbeTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan ActiveProbeInterval = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan ActiveProbeTimeout = TimeSpan.FromSeconds(15);
+    public const int MaxConsecutiveProbeFailures = 3;
+    private static readonly TimeSpan ProbeRetryDelay = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan SleepResumeWallClockThreshold = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan HealthCheckInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan[] ReconnectBackoffDelays =
@@ -125,12 +151,146 @@ public sealed class SshConnectionManager : IDisposable
     private readonly Func<int>? _defaultKeepAliveSecondsProvider;
     private readonly object _poolLock = new();
     private readonly Dictionary<string, SharedSshConnection> _connections = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<SftpClient, IDisposable> _sftpJumpLeases = new();
     private readonly Timer _healthTimer;
+    private readonly SystemPowerInhibitor _powerInhibitor = new();
     private DateTimeOffset _lastHealthTickUtc = DateTimeOffset.UtcNow;
     private bool _healthTimerRunning;
     private int _healthCheckInProgress;
+    private int _networkChangedFlag;
+    private volatile bool _isNetworkAvailable = NetworkInterface.GetIsNetworkAvailable();
+    private volatile bool _preventSleepWhileConnected;
     private volatile bool _disposed;
     private Func<Guid, ManagedSshKey?>? _managedKeyResolver;
+    private Func<Guid, SshConnectionProfile?>? _profileResolver;
+
+    private sealed class CompositeLease(params IDisposable?[] leases) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            foreach (var lease in leases)
+            {
+                if (lease is null)
+                {
+                    continue;
+                }
+
+                try { lease.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private sealed class JumpTunnelLease : IDisposable
+    {
+        private readonly List<(SshClient Client, ForwardedPortLocal? Port)> _hops = [];
+        private int _disposed;
+
+        public string LocalHost { get; set; } = "127.0.0.1";
+
+        public int LocalPort { get; set; }
+
+        public IDisposable? FirstHopTransportLease { get; set; }
+
+        public void AddHop(SshClient client, ForwardedPortLocal? port) => _hops.Add((client, port));
+
+        public bool AreAllHopsConnected()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < _hops.Count; i++)
+            {
+                try
+                {
+                    var (client, port) = _hops[i];
+                    if (!client.IsConnected || (port is not null && !port.IsStarted))
+                    {
+                        return false;
+                    }
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public void SendKeepAlives()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            for (var i = 0; i < _hops.Count; i++)
+            {
+                try
+                {
+                    var (client, _) = _hops[i];
+                    if (client.IsConnected)
+                    {
+#pragma warning disable CS0618
+                        client.SendKeepAlive();
+#pragma warning restore CS0618
+                    }
+                }
+                catch
+                {
+                    // Health check will detect dead hop and trigger reconnect.
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            for (var i = _hops.Count - 1; i >= 0; i--)
+            {
+                var (client, port) = _hops[i];
+                if (port is not null)
+                {
+                    try
+                    {
+                        if (port.IsStarted) port.Stop();
+                    }
+                    catch { }
+                    try { client.RemoveForwardedPort(port); } catch { }
+                    try { port.Dispose(); } catch { }
+                }
+
+                try
+                {
+                    if (client.IsConnected) client.Disconnect();
+                }
+                catch { }
+                try { client.Dispose(); } catch { }
+            }
+
+            _hops.Clear();
+
+            var firstHopTransport = FirstHopTransportLease;
+            FirstHopTransportLease = null;
+            if (firstHopTransport is not null)
+            {
+                try { firstHopTransport.Dispose(); } catch { }
+            }
+        }
+    }
 
     public SshConnectionManager(
         IInteractiveAuthPrompter promptService,
@@ -143,7 +303,95 @@ public sealed class SshConnectionManager : IDisposable
         _keyService = keyService;
         _defaultKeepAliveSecondsProvider = defaultKeepAliveSecondsProvider;
         _healthTimer = new Timer(OnHealthCheckTimerTick, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
     }
+
+    public void SetPreventSleepEnabled(bool enabled)
+    {
+        _preventSleepWhileConnected = enabled;
+        bool shouldInhibit;
+        lock (_poolLock)
+        {
+            shouldInhibit = !_disposed && _preventSleepWhileConnected && _connections.Count > 0;
+        }
+        _powerInhibitor.SetActive(shouldInhibit);
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        _isNetworkAvailable = e.IsAvailable;
+        if (e.IsAvailable)
+        {
+            SignalNetworkChangedAndTriggerReconnect();
+        }
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        _isNetworkAvailable = NetworkInterface.GetIsNetworkAvailable();
+        SignalNetworkChangedAndTriggerReconnect();
+    }
+
+    private void SignalNetworkChangedAndTriggerReconnect()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _networkChangedFlag, 1);
+
+        List<SharedSshConnection> reconnecting;
+        lock (_poolLock)
+        {
+            if (_connections.Count == 0)
+            {
+                return;
+            }
+
+            reconnecting = _connections.Values.Where(c => c.IsReconnecting).ToList();
+        }
+
+        if (reconnecting.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var conn in reconnecting)
+        {
+            lock (conn.SyncRoot)
+            {
+                conn.NextReconnectAttemptUtc = DateTimeOffset.UtcNow;
+            }
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1500)).ConfigureAwait(false);
+                if (_disposed)
+                {
+                    return;
+                }
+
+                foreach (var conn in reconnecting)
+                {
+                    if (conn.IsReconnecting)
+                    {
+                        await ExecuteSilentReconnectAttemptAsync(conn, "Network changed — retrying connection...").ConfigureAwait(false);
+                    }
+                }
+            }
+            catch { }
+        });
+    }
+
+    private static bool ShouldUseTcpKeepAliveTunnel(SshConnectionProfile profile, string? existingOverrideHost)
+        => profile.EnableTcpKeepAlive
+           && string.IsNullOrWhiteSpace(existingOverrideHost)
+           && string.Equals(profile.ProxyType, "None", StringComparison.OrdinalIgnoreCase);
 
     public static int NormalizeKeepAliveSeconds(int keepAliveSeconds, int fallbackSeconds = DefaultKeepAliveSeconds)
     {
@@ -248,6 +496,109 @@ public sealed class SshConnectionManager : IDisposable
     public void SetManagedKeyResolver(Func<Guid, ManagedSshKey?> resolver)
     {
         _managedKeyResolver = resolver;
+    }
+
+    public void SetProfileResolver(Func<Guid, SshConnectionProfile?> resolver)
+    {
+        _profileResolver = resolver;
+    }
+
+    public List<SshConnectionProfile> ResolveJumpHostChain(SshConnectionProfile targetProfile)
+    {
+        const int MaxJumpHops = 8;
+        var chain = new List<SshConnectionProfile>();
+        var visited = new HashSet<Guid>();
+        if (targetProfile.Id != Guid.Empty)
+        {
+            visited.Add(targetProfile.Id);
+        }
+
+        var nextId = targetProfile.JumpHostProfileId;
+        while (nextId is { } jumpId)
+        {
+            if (jumpId == Guid.Empty)
+            {
+                break;
+            }
+
+            if (!visited.Add(jumpId))
+            {
+                throw new InvalidOperationException("Circular SSH jump host configuration detected.");
+            }
+
+            if (chain.Count >= MaxJumpHops)
+            {
+                throw new InvalidOperationException($"SSH jump host chain exceeds the maximum of {MaxJumpHops} hops.");
+            }
+
+            var hopProfile = _profileResolver?.Invoke(jumpId);
+            if (hopProfile is null)
+            {
+                throw new InvalidOperationException("Configured SSH jump host profile was not found.");
+            }
+
+            chain.Add(hopProfile.Clone());
+            nextId = hopProfile.JumpHostProfileId;
+        }
+
+        chain.Reverse();
+        return chain;
+    }
+
+    public static ShellStream CreateConfiguredShellStream(SshClient client, SshConnectionProfile profile)
+    {
+        var termName = string.IsNullOrWhiteSpace(profile.TerminalName) ? "xterm-256color" : profile.TerminalName;
+        var cols = (uint)Math.Clamp(profile.Columns, 20, 500);
+        var rows = (uint)Math.Clamp(profile.Rows, 5, 200);
+        var widthPx = (uint)Math.Clamp(profile.TerminalWidthPixels, 100, 7680);
+        var heightPx = (uint)Math.Clamp(profile.TerminalHeightPixels, 100, 4320);
+        var bufferSize = Math.Clamp(profile.ShellBufferSize, 512, 65536);
+
+        if (profile.EnablePtyUtf8Mode)
+        {
+            var modes = new Dictionary<TerminalModes, uint>
+            {
+                [TerminalModes.IUTF8] = 1,
+                [TerminalModes.VERASE] = 0x7F
+            };
+            return client.CreateShellStream(termName, cols, rows, widthPx, heightPx, bufferSize, modes);
+        }
+
+        return client.CreateShellStream(termName, cols, rows, widthPx, heightPx, bufferSize);
+    }
+
+    public async Task<RemoteCommandResult> ExecuteRemoteCommandAsync(
+        string connectionKey,
+        string commandText,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(connectionKey))
+        {
+            throw new InvalidOperationException("No active SSH connection for this tab.");
+        }
+
+        SharedSshConnection? conn;
+        lock (_poolLock)
+        {
+            _connections.TryGetValue(connectionKey, out conn);
+        }
+
+        var client = conn?.Client;
+        if (client is null || !client.IsConnected)
+        {
+            throw new SshConnectionException("SSH connection is not active.");
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var cmd = client.CreateCommand(commandText);
+        await cmd.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+        sw.Stop();
+
+        return new RemoteCommandResult(
+            cmd.ExitStatus ?? -1,
+            cmd.Result ?? string.Empty,
+            cmd.Error ?? string.Empty,
+            sw.Elapsed);
     }
 
     public static string BuildKey(string host, int port, string username)
@@ -425,14 +776,7 @@ public sealed class SshConnectionManager : IDisposable
                 throw new SshConnectionException("SSH connection is not active.");
             }
 
-            var termName = string.IsNullOrWhiteSpace(profile.TerminalName) ? "xterm-256color" : profile.TerminalName;
-            var cols = (uint)Math.Clamp(profile.Columns, 20, 500);
-            var rows = (uint)Math.Clamp(profile.Rows, 5, 200);
-            var widthPx = (uint)Math.Clamp(profile.TerminalWidthPixels, 100, 7680);
-            var heightPx = (uint)Math.Clamp(profile.TerminalHeightPixels, 100, 4320);
-            var bufferSize = Math.Clamp(profile.ShellBufferSize, 512, 65536);
-
-            return conn.Client.CreateShellStream(termName, cols, rows, widthPx, heightPx, bufferSize);
+            return CreateConfiguredShellStream(conn.Client, profile);
         }
         finally
         {
@@ -503,14 +847,7 @@ public sealed class SshConnectionManager : IDisposable
 
             try
             {
-                var termName = string.IsNullOrWhiteSpace(profile.TerminalName) ? "xterm-256color" : profile.TerminalName;
-                var cols = (uint)Math.Clamp(profile.Columns, 20, 500);
-                var rows = (uint)Math.Clamp(profile.Rows, 5, 200);
-                var widthPx = (uint)Math.Clamp(profile.TerminalWidthPixels, 100, 7680);
-                var heightPx = (uint)Math.Clamp(profile.TerminalHeightPixels, 100, 4320);
-                var bufferSize = Math.Clamp(profile.ShellBufferSize, 512, 65536);
-
-                var stream = conn.Client.CreateShellStream(termName, cols, rows, widthPx, heightPx, bufferSize);
+                var stream = CreateConfiguredShellStream(conn.Client, profile);
                 PoolStateChanged?.Invoke(this, EventArgs.Empty);
                 return (conn, stream, reused);
             }
@@ -550,43 +887,123 @@ public sealed class SshConnectionManager : IDisposable
             effectiveProfile.SavedPassword = cachedPassword;
         }
 
-        var (connectionInfo, authCts, isCanceled, _, getHostKeyBlob) = await PrepareConnectionInfoAsync(
+        var jumpLease = await EstablishJumpTunnelChainAsync(
             effectiveProfile,
             logCallback: null,
             promptCallback,
             cancellationToken).ConfigureAwait(false);
 
-        var client = new SftpClient(connectionInfo)
-        {
-            KeepAliveInterval = ResolveKeepAliveInterval(effectiveProfile.KeepAliveIntervalSeconds, GetDefaultKeepAliveSeconds()),
-            OperationTimeout = TimeSpan.FromSeconds(Math.Clamp(effectiveProfile.TimeoutSeconds, 60, 600))
-        };
-
-        client.HostKeyReceived += (_, e) => OnHostKeyReceived(effectiveProfile, null, e, getHostKeyBlob);
+        TcpKeepAliveTunnel? tcpTunnel = null;
+        SftpClient? client = null;
+        CancellationTokenSource? authCts = null;
+        Func<bool> isCanceled = static () => false;
 
         try
         {
+            var sftpKeepAlive = NormalizeKeepAliveSeconds(effectiveProfile.KeepAliveIntervalSeconds, GetDefaultKeepAliveSeconds());
+            if (jumpLease is null && ShouldUseTcpKeepAliveTunnel(effectiveProfile, null))
+            {
+                var sftpTimeout = TimeSpan.FromSeconds(Math.Clamp(effectiveProfile.TimeoutSeconds, 1, 600));
+                tcpTunnel = await TcpKeepAliveTunnel.ConnectAsync(
+                    effectiveProfile.Host.Trim(),
+                    effectiveProfile.Port is > 0 and <= 65535 ? effectiveProfile.Port : 22,
+                    sftpKeepAlive,
+                    sftpTimeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            var prepared = await PrepareConnectionInfoAsync(
+                effectiveProfile,
+                logCallback: null,
+                promptCallback,
+                cancellationToken,
+                jumpLease?.LocalHost ?? tcpTunnel?.LocalHost,
+                jumpLease?.LocalPort ?? tcpTunnel?.LocalPort).ConfigureAwait(false);
+
+            authCts = prepared.AuthCts;
+            isCanceled = prepared.IsCanceled;
+
+            client = new SftpClient(prepared.Info)
+            {
+                KeepAliveInterval = ResolveKeepAliveInterval(sftpKeepAlive),
+                OperationTimeout = TimeSpan.FromSeconds(Math.Clamp(effectiveProfile.TimeoutSeconds, 60, 600))
+            };
+
+            client.HostKeyReceived += (_, e) => OnHostKeyReceived(effectiveProfile, null, e, prepared.GetLastMlDsaHostKeyBlob);
+
             await client.ConnectAsync(authCts.Token).ConfigureAwait(false);
             if (!client.IsConnected)
             {
                 throw new SshConnectionException("SFTP connection did not complete.");
             }
 
+            if (jumpLease is not null || tcpTunnel is not null)
+            {
+                IDisposable lease = (jumpLease, tcpTunnel) switch
+                {
+                    (not null, not null) => new CompositeLease(jumpLease, tcpTunnel),
+                    (not null, null) => jumpLease,
+                    _ => tcpTunnel!
+                };
+                lock (_poolLock)
+                {
+                    _sftpJumpLeases[client] = lease;
+                }
+            }
+
             return client;
         }
         catch (OperationCanceledException) when (isCanceled())
         {
-            try { client.Dispose(); } catch { }
+            if (client is not null) { try { client.Dispose(); } catch { } }
+            jumpLease?.Dispose();
+            tcpTunnel?.Dispose();
             throw new SshAuthenticationException("Authentication canceled by user.");
         }
         catch
         {
-            try { client.Dispose(); } catch { }
+            if (client is not null) { try { client.Dispose(); } catch { } }
+            jumpLease?.Dispose();
+            tcpTunnel?.Dispose();
             throw;
         }
         finally
         {
-            authCts.Dispose();
+            authCts?.Dispose();
+        }
+    }
+
+    public void ReleaseSftpClient(SftpClient? client)
+    {
+        if (client is null)
+        {
+            return;
+        }
+
+        IDisposable? jumpLease = null;
+        lock (_poolLock)
+        {
+            if (_sftpJumpLeases.Remove(client, out var removed))
+            {
+                jumpLease = removed;
+            }
+        }
+
+        try
+        {
+            if (client.IsConnected)
+            {
+                client.Disconnect();
+            }
+            client.Dispose();
+        }
+        catch
+        {
+            // Ignore SFTP teardown errors.
+        }
+        finally
+        {
+            jumpLease?.Dispose();
         }
     }
 
@@ -920,11 +1337,19 @@ public sealed class SshConnectionManager : IDisposable
     public void DisposeAll()
     {
         List<SharedSshConnection> snapshot;
+        List<IDisposable> sftpLeases;
         lock (_poolLock)
         {
             snapshot = _connections.Values.ToList();
             _connections.Clear();
+            sftpLeases = _sftpJumpLeases.Values.ToList();
+            _sftpJumpLeases.Clear();
             EnsureHealthTimerStateLocked();
+        }
+
+        foreach (var lease in sftpLeases)
+        {
+            try { lease.Dispose(); } catch { }
         }
 
         foreach (var conn in snapshot)
@@ -1149,6 +1574,7 @@ public sealed class SshConnectionManager : IDisposable
     private void EnsureHealthTimerStateLocked()
     {
         var shouldRun = !_disposed && _connections.Count > 0;
+        _powerInhibitor.SetActive(shouldRun && _preventSleepWhileConnected);
         if (shouldRun == _healthTimerRunning)
         {
             return;
@@ -1185,6 +1611,7 @@ public sealed class SshConnectionManager : IDisposable
             var wallElapsed = nowUtc - _lastHealthTickUtc;
             _lastHealthTickUtc = nowUtc;
             var systemResumed = wallElapsed >= SleepResumeWallClockThreshold;
+            var networkChanged = Interlocked.Exchange(ref _networkChangedFlag, 0) != 0;
 
             List<SharedSshConnection> snapshot;
             lock (_poolLock)
@@ -1207,7 +1634,7 @@ public sealed class SshConnectionManager : IDisposable
 
                 if (conn.IsReconnecting)
                 {
-                    if (systemResumed || nowUtc >= conn.NextReconnectAttemptUtc)
+                    if (systemResumed || networkChanged || nowUtc >= conn.NextReconnectAttemptUtc)
                     {
                         var targetConn = conn;
                         _ = Task.Run(() => ExecuteSilentReconnectAttemptAsync(targetConn, "Retrying connection..."));
@@ -1222,13 +1649,21 @@ public sealed class SshConnectionManager : IDisposable
                 }
 
                 SshClient? client;
+                JumpTunnelLease? jumpLease;
                 int expectedKeepAlive;
                 DateTimeOffset lastProbeUtc;
+                DateTimeOffset lastActivityUtc;
+                int consecutiveFailures;
+                DateTimeOffset nextRetryUtc;
                 lock (conn.SyncRoot)
                 {
                     client = conn.Client;
+                    jumpLease = conn.JumpTunnelLease as JumpTunnelLease;
                     expectedKeepAlive = conn.KeepAliveIntervalSeconds;
                     lastProbeUtc = conn.LastProbeUtc;
+                    lastActivityUtc = conn.LastActivityUtc;
+                    consecutiveFailures = conn.ConsecutiveProbeFailures;
+                    nextRetryUtc = conn.NextProbeRetryUtc;
                 }
 
                 if (client is null || !client.IsConnected)
@@ -1240,6 +1675,22 @@ public sealed class SshConnectionManager : IDisposable
                         _ = Task.Run(() => TriggerSilentReconnectAsync(targetConn, failedClient, "SSH connection was closed."));
                     }
                     continue;
+                }
+
+                if (jumpLease is not null)
+                {
+                    if (!jumpLease.AreAllHopsConnected())
+                    {
+                        var targetConn = conn;
+                        var failedClient = client;
+                        _ = Task.Run(() => TriggerSilentReconnectAsync(targetConn, failedClient, "SSH jump host connection was closed."));
+                        continue;
+                    }
+
+                    if (expectedKeepAlive > 0)
+                    {
+                        jumpLease.SendKeepAlives();
+                    }
                 }
 
                 try
@@ -1254,11 +1705,17 @@ public sealed class SshConnectionManager : IDisposable
                     // Ignore races with concurrent disconnect.
                 }
 
-                if (systemResumed || (nowUtc - lastProbeUtc >= ActiveProbeInterval))
+                var shouldProbe = systemResumed
+                    || networkChanged
+                    || (consecutiveFailures > 0 && nowUtc >= nextRetryUtc)
+                    || (nowUtc - lastProbeUtc >= ActiveProbeInterval && nowUtc - lastActivityUtc >= ActiveProbeInterval);
+
+                if (shouldProbe)
                 {
                     var targetConn = conn;
                     var targetClient = client;
-                    _ = Task.Run(() => ProbeAndRecoverConnectionAsync(targetConn, targetClient));
+                    var forceProbe = systemResumed || networkChanged;
+                    _ = Task.Run(() => ProbeAndRecoverConnectionAsync(targetConn, targetClient, forceProbe));
                 }
             }
         }
@@ -1268,7 +1725,7 @@ public sealed class SshConnectionManager : IDisposable
         }
     }
 
-    private async Task ProbeAndRecoverConnectionAsync(SharedSshConnection conn, SshClient expectedClient)
+    private async Task ProbeAndRecoverConnectionAsync(SharedSshConnection conn, SshClient expectedClient, bool forceProbe)
     {
         if (_disposed || Interlocked.CompareExchange(ref conn.ProbeInProgress, 1, 0) != 0)
         {
@@ -1288,25 +1745,63 @@ public sealed class SshConnectionManager : IDisposable
                 return;
             }
 
-            // 1. Send protocol-level null/ignore keep-alive packet immediately before the round-trip probe.
-            try
+            int expectedKeepAlive;
+            bool probeEnabled;
+            lock (conn.SyncRoot)
             {
-#pragma warning disable CS0618
-                expectedClient.SendKeepAlive();
-#pragma warning restore CS0618
-            }
-            catch (Exception ex)
-            {
-                await TriggerSilentReconnectAsync(conn, expectedClient, $"Keep-alive packet failed: {ex.Message}").ConfigureAwait(false);
-                return;
+                expectedKeepAlive = conn.KeepAliveIntervalSeconds;
+                probeEnabled = conn.EnableActiveConnectionProbe;
             }
 
-            // 2. Send round-trip no-op probe to detect half-open post-sleep/hibernate sockets.
-            var (alive, failReason) = await ProbeSshRoundTripAsync(expectedClient, ActiveProbeTimeout).ConfigureAwait(false);
-            if (!alive)
+            // 1. Send protocol-level null/ignore keep-alive packet when keep-alive is enabled.
+            if (expectedKeepAlive > 0)
             {
-                await TriggerSilentReconnectAsync(conn, expectedClient, failReason).ConfigureAwait(false);
-                return;
+                try
+                {
+#pragma warning disable CS0618
+                    expectedClient.SendKeepAlive();
+#pragma warning restore CS0618
+                }
+                catch (Exception ex)
+                {
+                    await TriggerSilentReconnectAsync(conn, expectedClient, $"Keep-alive packet failed: {ex.Message}").ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            // 2. Send fault-tolerant round-trip no-op probe (requires 3 consecutive failures before tearing down a live socket).
+            if (probeEnabled && (expectedKeepAlive > 0 || forceProbe))
+            {
+                var (alive, failReason) = await ProbeSshRoundTripAsync(expectedClient, ActiveProbeTimeout).ConfigureAwait(false);
+                if (!alive)
+                {
+                    if (!expectedClient.IsConnected)
+                    {
+                        await TriggerSilentReconnectAsync(conn, expectedClient, failReason).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!_isNetworkAvailable)
+                    {
+                        return;
+                    }
+
+                    int failureCount;
+                    lock (conn.SyncRoot)
+                    {
+                        failureCount = ++conn.ConsecutiveProbeFailures;
+                        conn.NextProbeRetryUtc = DateTimeOffset.UtcNow + ProbeRetryDelay;
+                    }
+
+                    if (failureCount >= MaxConsecutiveProbeFailures)
+                    {
+                        await TriggerSilentReconnectAsync(
+                            conn,
+                            expectedClient,
+                            $"{failReason} ({failureCount} consecutive failures)").ConfigureAwait(false);
+                    }
+                    return;
+                }
             }
 
             if (_disposed || conn.IsReconnecting || !ReferenceEquals(conn.Client, expectedClient))
@@ -1316,7 +1811,10 @@ public sealed class SshConnectionManager : IDisposable
 
             lock (conn.SyncRoot)
             {
-                conn.LastProbeUtc = DateTimeOffset.UtcNow;
+                var now = DateTimeOffset.UtcNow;
+                conn.LastProbeUtc = now;
+                conn.LastActivityUtc = now;
+                conn.ConsecutiveProbeFailures = 0;
             }
 
             // 3. Verify all active port forwards are still started and attached to the client.
@@ -1365,50 +1863,62 @@ public sealed class SshConnectionManager : IDisposable
 
     private static async Task<(bool Alive, string FailureReason)> ProbeSshRoundTripAsync(SshClient client, TimeSpan timeout)
     {
-        try
+        if (!client.IsConnected)
         {
-            if (!client.IsConnected)
+            return (false, "SSH connection is no longer connected.");
+        }
+
+        var probeCts = new CancellationTokenSource(timeout);
+        var execTask = Task.Run(async () =>
+        {
+            SshCommand? cmd = null;
+            try
             {
-                return (false, "SSH connection is no longer connected.");
+                cmd = client.CreateCommand(":");
+                cmd.CommandTimeout = timeout;
+                await cmd.ExecuteAsync(probeCts.Token).ConfigureAwait(false);
+                return client.IsConnected
+                    ? (true, string.Empty)
+                    : (false, "SSH connection closed during keep-alive probe.");
             }
-
-            using var probeCts = new CancellationTokenSource(timeout);
-            using var cmd = client.CreateCommand(":");
-            cmd.CommandTimeout = timeout;
-
-            var execTask = Task.Run(() => cmd.ExecuteAsync(probeCts.Token));
-            _ = execTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-
-            var completed = await Task.WhenAny(execTask, Task.Delay(timeout)).ConfigureAwait(false);
-            if (completed != execTask)
+            catch (Exception ex) when (ex is SshConnectionException or SshOperationTimeoutException or SocketException or IOException or ObjectDisposedException or OperationCanceledException)
             {
-                try { probeCts.Cancel(); } catch { }
-                return (false, "SSH keep-alive probe timed out.");
+                return (false, string.IsNullOrWhiteSpace(ex.Message) ? "SSH keep-alive probe failed." : ex.Message);
             }
+            catch (SshException ex)
+            {
+                // A non-connection SshException (e.g. server rejected exec on a restricted forward-only account)
+                // still proves the server replied over the live transport.
+                return client.IsConnected
+                    ? (true, string.Empty)
+                    : (false, string.IsNullOrWhiteSpace(ex.Message) ? "SSH keep-alive probe failed." : ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return client.IsConnected
+                    ? (true, string.Empty)
+                    : (false, ex.Message);
+            }
+            finally
+            {
+                if (cmd is not null)
+                {
+                    try { cmd.Dispose(); } catch { }
+                }
+                try { probeCts.Dispose(); } catch { }
+            }
+        });
 
-            await execTask.ConfigureAwait(false);
-            return client.IsConnected
-                ? (true, string.Empty)
-                : (false, "SSH connection closed during keep-alive probe.");
-        }
-        catch (Exception ex) when (ex is SshConnectionException or SshOperationTimeoutException or SocketException or IOException or ObjectDisposedException or OperationCanceledException)
+        _ = execTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
+        var completed = await Task.WhenAny(execTask, Task.Delay(timeout)).ConfigureAwait(false);
+        if (completed != execTask)
         {
-            return (false, string.IsNullOrWhiteSpace(ex.Message) ? "SSH keep-alive probe failed." : ex.Message);
+            try { probeCts.Cancel(); } catch (ObjectDisposedException) { }
+            return (false, "SSH keep-alive probe timed out.");
         }
-        catch (SshException ex)
-        {
-            // A non-connection SshException (e.g. server rejected exec on a restricted forward-only account)
-            // still proves the server replied over the live transport.
-            return client.IsConnected
-                ? (true, string.Empty)
-                : (false, string.IsNullOrWhiteSpace(ex.Message) ? "SSH keep-alive probe failed." : ex.Message);
-        }
-        catch (Exception ex)
-        {
-            return client.IsConnected
-                ? (true, string.Empty)
-                : (false, ex.Message);
-        }
+
+        return await execTask.ConfigureAwait(false);
     }
 
     private async Task RestartSinglePortForwardAsync(SharedSshConnection conn, SshPortForwardRule rule, ForwardedPort deadPort)
@@ -1832,6 +2342,116 @@ public sealed class SshConnectionManager : IDisposable
         try { cts.Dispose(); } catch { }
     }
 
+    private async Task<JumpTunnelLease?> EstablishJumpTunnelChainAsync(
+        SshConnectionProfile targetProfile,
+        Action<string>? logCallback,
+        Func<AuthPromptRequest, CancellationToken, Task<string?>>? promptCallback,
+        CancellationToken cancellationToken,
+        Action<string>? onHopError = null)
+    {
+        var chain = ResolveJumpHostChain(targetProfile);
+        if (chain.Count == 0)
+        {
+            return null;
+        }
+
+        var lease = new JumpTunnelLease();
+        string? nextLocalHost = null;
+        int? nextLocalPort = null;
+
+        try
+        {
+            for (var i = 0; i < chain.Count; i++)
+            {
+                var hop = chain[i];
+                var nextTarget = i + 1 < chain.Count ? chain[i + 1] : targetProfile;
+                var nextHost = nextTarget.Host.Trim();
+                var nextPort = (uint)(nextTarget.Port is > 0 and <= 65535 ? nextTarget.Port : 22);
+                var hopKeepAlive = NormalizeKeepAliveSeconds(hop.KeepAliveIntervalSeconds, GetDefaultKeepAliveSeconds());
+
+                logCallback?.Invoke($"Connecting via jump host {hop.DisplayEndpoint}...");
+
+                if (i == 0 && ShouldUseTcpKeepAliveTunnel(hop, nextLocalHost))
+                {
+                    var hopTimeout = TimeSpan.FromSeconds(Math.Clamp(hop.TimeoutSeconds, 1, 600));
+                    var firstHopTunnel = await TcpKeepAliveTunnel.ConnectAsync(
+                        hop.Host.Trim(),
+                        hop.Port is > 0 and <= 65535 ? hop.Port : 22,
+                        hopKeepAlive,
+                        hopTimeout,
+                        cancellationToken).ConfigureAwait(false);
+                    lease.FirstHopTransportLease = firstHopTunnel;
+                    nextLocalHost = firstHopTunnel.LocalHost;
+                    nextLocalPort = firstHopTunnel.LocalPort;
+                }
+
+                var (info, authCts, isCanceled, _, getHostKeyBlob) = await PrepareConnectionInfoAsync(
+                    hop,
+                    logCallback,
+                    promptCallback,
+                    cancellationToken,
+                    nextLocalHost,
+                    nextLocalPort).ConfigureAwait(false);
+
+                var hopClient = new SshClient(info)
+                {
+                    KeepAliveInterval = ResolveKeepAliveInterval(hopKeepAlive)
+                };
+                hopClient.HostKeyReceived += (_, e) => OnHostKeyReceived(hop, logCallback, e, getHostKeyBlob);
+                if (onHopError is not null)
+                {
+                    var hopEndpoint = hop.DisplayEndpoint;
+                    hopClient.ErrorOccurred += (_, e) => onHopError($"Jump host {hopEndpoint}: {e.Exception.Message}");
+                }
+
+                try
+                {
+                    await hopClient.ConnectAsync(authCts.Token).ConfigureAwait(false);
+                    if (!hopClient.IsConnected)
+                    {
+                        throw new SshConnectionException($"Jump host connection to {hop.DisplayEndpoint} did not complete.");
+                    }
+
+                    var forwardedPort = new ForwardedPortLocal("127.0.0.1", 0, nextHost, nextPort);
+                    hopClient.AddForwardedPort(forwardedPort);
+                    forwardedPort.Start();
+
+                    if (!forwardedPort.IsStarted || forwardedPort.BoundPort == 0)
+                    {
+                        throw new SshConnectionException($"Failed to open local tunnel through jump host {hop.DisplayEndpoint}.");
+                    }
+
+                    lease.AddHop(hopClient, forwardedPort);
+                    nextLocalHost = "127.0.0.1";
+                    nextLocalPort = (int)forwardedPort.BoundPort;
+                }
+                catch (OperationCanceledException) when (isCanceled())
+                {
+                    try { hopClient.Dispose(); } catch { }
+                    throw new SshAuthenticationException($"Jump host authentication canceled for {hop.DisplayEndpoint}.");
+                }
+                catch
+                {
+                    try { hopClient.Dispose(); } catch { }
+                    throw;
+                }
+                finally
+                {
+                    authCts.Dispose();
+                }
+            }
+
+            lease.LocalHost = nextLocalHost ?? "127.0.0.1";
+            lease.LocalPort = nextLocalPort ?? targetProfile.Port;
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
     private async Task EnsureConnectedLockedAsync(
         SharedSshConnection conn,
         SshConnectionProfile profile,
@@ -1841,55 +2461,91 @@ public sealed class SshConnectionManager : IDisposable
     {
         DisposeClient(conn, preserveCachedPassword: true);
 
-        var (connectionInfo, authCts, isCanceled, getCapturedPassword, getHostKeyBlob) = await PrepareConnectionInfoAsync(
+        var jumpLease = await EstablishJumpTunnelChainAsync(
             profile,
             logCallback,
             promptCallback,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            reason => NotifyConnectionSuspectedDead(conn, reason)).ConfigureAwait(false);
 
-        var keepAliveSeconds = NormalizeKeepAliveSeconds(profile.KeepAliveIntervalSeconds, GetDefaultKeepAliveSeconds());
-        var client = new SshClient(connectionInfo)
-        {
-            KeepAliveInterval = ResolveKeepAliveInterval(keepAliveSeconds)
-        };
-
+        TcpKeepAliveTunnel? tcpTunnel = null;
+        SshClient? client = null;
+        CancellationTokenSource? authCts = null;
+        Func<bool> isCanceled = static () => false;
         string? pendingHostKeyLine = null;
-        void CaptureHostKeyLog(string msg)
-        {
-            if (msg.StartsWith("Host key:", StringComparison.Ordinal))
-            {
-                pendingHostKeyLine = msg;
-            }
-            else
-            {
-                logCallback?.Invoke(msg);
-            }
-        }
-
-        client.HostKeyReceived += (_, e) => OnHostKeyReceived(profile, CaptureHostKeyLog, e, getHostKeyBlob);
-        client.ErrorOccurred += (_, e) =>
-        {
-            if (!ReferenceEquals(conn.Client, client) || conn.IsReconnecting)
-            {
-                return;
-            }
-
-            _ = Task.Run(() => TriggerSilentReconnectAsync(conn, client, e.Exception.Message));
-        };
 
         try
         {
+            var keepAliveSeconds = NormalizeKeepAliveSeconds(profile.KeepAliveIntervalSeconds, GetDefaultKeepAliveSeconds());
+            if (jumpLease is null && ShouldUseTcpKeepAliveTunnel(profile, null))
+            {
+                var connectTimeout = TimeSpan.FromSeconds(Math.Clamp(profile.TimeoutSeconds, 1, 600));
+                tcpTunnel = await TcpKeepAliveTunnel.ConnectAsync(
+                    profile.Host.Trim(),
+                    profile.Port is > 0 and <= 65535 ? profile.Port : 22,
+                    keepAliveSeconds,
+                    connectTimeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            var prepared = await PrepareConnectionInfoAsync(
+                profile,
+                logCallback,
+                promptCallback,
+                cancellationToken,
+                jumpLease?.LocalHost ?? tcpTunnel?.LocalHost,
+                jumpLease?.LocalPort ?? tcpTunnel?.LocalPort).ConfigureAwait(false);
+
+            authCts = prepared.AuthCts;
+            isCanceled = prepared.IsCanceled;
+
+            client = new SshClient(prepared.Info)
+            {
+                KeepAliveInterval = ResolveKeepAliveInterval(keepAliveSeconds)
+            };
+
+            void CaptureHostKeyLog(string msg)
+            {
+                if (msg.StartsWith("Host key:", StringComparison.Ordinal))
+                {
+                    pendingHostKeyLine = msg;
+                }
+                else
+                {
+                    logCallback?.Invoke(msg);
+                }
+            }
+
+            var createdClient = client;
+            client.HostKeyReceived += (_, e) => OnHostKeyReceived(profile, CaptureHostKeyLog, e, prepared.GetLastMlDsaHostKeyBlob);
+            client.ErrorOccurred += (_, e) =>
+            {
+                if (!ReferenceEquals(conn.Client, createdClient) || conn.IsReconnecting)
+                {
+                    return;
+                }
+
+                _ = Task.Run(() => TriggerSilentReconnectAsync(conn, createdClient, e.Exception.Message));
+            };
+
             await client.ConnectAsync(authCts.Token).ConfigureAwait(false);
             if (!client.IsConnected)
             {
                 throw new SshConnectionException("SSH handshake did not complete.");
             }
 
+            var nowUtc = DateTimeOffset.UtcNow;
             conn.Client = client;
+            conn.JumpTunnelLease = jumpLease;
+            conn.TransportLease = tcpTunnel;
             conn.LastProfile = profile.Clone();
             conn.KeepAliveIntervalSeconds = keepAliveSeconds;
-            conn.CachedSessionPassword = getCapturedPassword() ?? conn.CachedSessionPassword;
-            conn.LastProbeUtc = DateTimeOffset.UtcNow;
+            conn.CachedSessionPassword = prepared.GetCapturedPassword() ?? conn.CachedSessionPassword;
+            conn.LastProbeUtc = nowUtc;
+            conn.LastActivityUtc = nowUtc;
+            conn.ConsecutiveProbeFailures = 0;
+            conn.NextProbeRetryUtc = DateTimeOffset.MinValue;
+            conn.EnableActiveConnectionProbe = profile.EnableActiveConnectionProbe;
             conn.IsReconnecting = false;
             conn.ReconnectAttemptCount = 0;
 
@@ -1910,8 +2566,12 @@ public sealed class SshConnectionManager : IDisposable
             {
                 logCallback?.Invoke(pendingHostKeyLine);
             }
-            try { client.Dispose(); } catch { }
+            if (client is not null) { try { client.Dispose(); } catch { } }
+            jumpLease?.Dispose();
+            tcpTunnel?.Dispose();
             conn.Client = null;
+            conn.JumpTunnelLease = null;
+            conn.TransportLease = null;
             if (!conn.IsReconnecting)
             {
                 conn.CachedSessionPassword = null;
@@ -1924,8 +2584,12 @@ public sealed class SshConnectionManager : IDisposable
             {
                 logCallback?.Invoke(pendingHostKeyLine);
             }
-            try { client.Dispose(); } catch { }
+            if (client is not null) { try { client.Dispose(); } catch { } }
+            jumpLease?.Dispose();
+            tcpTunnel?.Dispose();
             conn.Client = null;
+            conn.JumpTunnelLease = null;
+            conn.TransportLease = null;
             if (!conn.IsReconnecting)
             {
                 conn.CachedSessionPassword = null;
@@ -1934,7 +2598,7 @@ public sealed class SshConnectionManager : IDisposable
         }
         finally
         {
-            authCts.Dispose();
+            authCts?.Dispose();
         }
     }
 
@@ -1947,7 +2611,9 @@ public sealed class SshConnectionManager : IDisposable
         SshConnectionProfile profile,
         Action<string>? logCallback,
         Func<AuthPromptRequest, CancellationToken, Task<string?>>? promptCallback,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? overrideHost = null,
+        int? overridePort = null)
     {
         var trimmedHost = profile.Host.Trim();
         var trimmedUser = profile.Username.Trim();
@@ -2029,7 +2695,16 @@ public sealed class SshConnectionManager : IDisposable
                 }
             });
 
-        var (info, getLastMlDsaHostKeyBlob) = BuildConnectionInfo(profile, trimmedHost, targetPort, trimmedUser, timeoutSeconds, authMethods);
+        var connectHost = !string.IsNullOrWhiteSpace(overrideHost) ? overrideHost : trimmedHost;
+        var connectPort = overridePort is > 0 and <= 65535 ? overridePort.Value : targetPort;
+        var (info, getLastMlDsaHostKeyBlob) = BuildConnectionInfo(
+            profile,
+            connectHost,
+            connectPort,
+            trimmedUser,
+            timeoutSeconds,
+            authMethods,
+            ignoreProxy: !string.IsNullOrWhiteSpace(overrideHost));
         return (info, authCts, () => userCanceledAuth, () => string.IsNullOrEmpty(capturedPassword) ? null : capturedPassword, getLastMlDsaHostKeyBlob);
     }
 
@@ -2141,27 +2816,54 @@ public sealed class SshConnectionManager : IDisposable
     private static void DisposeClient(SharedSshConnection conn, bool preserveCachedPassword = false)
     {
         var client = conn.Client;
+        var jumpLease = conn.JumpTunnelLease;
+        var transportLease = conn.TransportLease;
         conn.Client = null;
+        conn.JumpTunnelLease = null;
+        conn.TransportLease = null;
         if (!preserveCachedPassword)
         {
             conn.CachedSessionPassword = null;
         }
-        if (client is null)
+
+        if (client is not null)
         {
-            return;
+            try
+            {
+                if (client.IsConnected)
+                {
+                    client.Disconnect();
+                }
+                client.Dispose();
+            }
+            catch
+            {
+                // Ignore errors during socket teardown.
+            }
         }
 
-        try
+        if (jumpLease is not null)
         {
-            if (client.IsConnected)
+            try
             {
-                client.Disconnect();
+                jumpLease.Dispose();
             }
-            client.Dispose();
+            catch
+            {
+                // Ignore jump tunnel teardown errors.
+            }
         }
-        catch
+
+        if (transportLease is not null)
         {
-            // Ignore errors during socket teardown.
+            try
+            {
+                transportLease.Dispose();
+            }
+            catch
+            {
+                // Ignore transport keep-alive tunnel teardown errors.
+            }
         }
     }
 
@@ -2361,10 +3063,12 @@ public sealed class SshConnectionManager : IDisposable
         int port,
         string username,
         int timeoutSeconds,
-        AuthenticationMethod[] authMethods)
+        AuthenticationMethod[] authMethods,
+        bool ignoreProxy = false)
     {
         ConnectionInfo info;
-        if (Enum.TryParse<ProxyTypes>(profile.ProxyType, ignoreCase: true, out var proxyType)
+        if (!ignoreProxy
+            && Enum.TryParse<ProxyTypes>(profile.ProxyType, ignoreCase: true, out var proxyType)
             && proxyType != ProxyTypes.None
             && !string.IsNullOrWhiteSpace(profile.ProxyHost))
         {
@@ -2571,6 +3275,8 @@ public sealed class SshConnectionManager : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         try
         {
             _healthTimer.Dispose();
@@ -2578,5 +3284,6 @@ public sealed class SshConnectionManager : IDisposable
         catch { }
 
         DisposeAll();
+        _powerInhibitor.Dispose();
     }
 }

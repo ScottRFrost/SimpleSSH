@@ -42,9 +42,25 @@ public static class TerminalInputEncoder
         bool appCursor,
         bool shift,
         bool alt,
-        bool ctrl)
+        bool ctrl,
+        int kittyFlags = 0)
     {
         var mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+
+        if ((kittyFlags & 1) != 0)
+        {
+            switch (key)
+            {
+                case TerminalKey.Escape:
+                    return mod > 1 ? $"\x1b[27;{mod}u" : "\x1b[27u";
+                case TerminalKey.Enter when mod > 1:
+                    return $"\x1b[13;{mod}u";
+                case TerminalKey.Tab when mod > 1:
+                    return $"\x1b[9;{mod}u";
+                case TerminalKey.Back when mod > 1:
+                    return $"\x1b[127;{mod}u";
+            }
+        }
 
         return key switch
         {
@@ -121,6 +137,19 @@ public static class TerminalInputEncoder
         var x = (char)(32 + Math.Clamp(cx, 1, 223));
         var y = (char)(32 + Math.Clamp(cy, 1, 223));
         return $"\x1b[M{cb}{x}{y}";
+    }
+
+    public static string EncodeKittyCodePoint(int codePoint, bool shift, bool alt, bool ctrl)
+    {
+        var mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+        return mod > 1 ? $"\x1b[{codePoint};{mod}u" : $"\x1b[{codePoint}u";
+    }
+
+    public static string EncodeOsc52ClipboardResponse(string selection, string text)
+    {
+        var sel = string.IsNullOrEmpty(selection) ? "c" : selection;
+        var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text ?? string.Empty));
+        return $"\x1b]52;{sel};{b64}\x1b\\";
     }
 
     public static string EncodePaste(string text, bool bracketedPasteMode)

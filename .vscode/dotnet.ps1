@@ -3,6 +3,12 @@
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 
+if (-not [string]::IsNullOrEmpty($env:PATH) -and $env:PATH.Contains('"')) {
+    # Strip stray double quotes from PATH entries so cmd.exe/vcvarsall.bat does not
+    # fail with exit code 255 during NativeAOT linking (causing bare "link" -> 9009).
+    $env:PATH = $env:PATH -replace '"', ''
+}
+
 $rawCandidates = [System.Collections.Generic.List[string]]::new()
 if (-not [string]::IsNullOrWhiteSpace($env:DOTNET_ROOT)) {
     $rawCandidates.Add((Join-Path $env:DOTNET_ROOT 'dotnet.exe'))

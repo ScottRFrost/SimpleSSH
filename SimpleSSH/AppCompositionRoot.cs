@@ -47,7 +47,8 @@ public sealed class AppCompositionRoot : IDisposable
             ConfirmationService,
             FilePickerService,
             AuthPromptService,
-            ConnectionExportPrompter);
+            ConnectionExportPrompter,
+            ClipboardService);
 
         var editProfileVm = new EditProfileViewModel(
             MainViewModel,

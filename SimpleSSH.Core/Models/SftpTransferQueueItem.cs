@@ -25,11 +25,21 @@ public sealed class SftpTransferQueueItem
 
     public long SizeBytes { get; init; }
 
-    public string DirectionLabel => IsUpload ? "Upload" : "Download";
+    public SftpFolderSyncPlan? SyncPlan { get; init; }
+
+    public bool DeleteExtraEntries { get; init; }
+
+    public bool IsSync => SyncPlan is not null;
+
+    public string DirectionLabel => IsSync
+        ? (IsUpload ? "Sync → Remote" : "Sync → Local")
+        : (IsUpload ? "Upload" : "Download");
 
     public string RouteSummary => $"{SourceDirectory} → {DestinationDirectory}";
 
-    public string SizeDisplay => IsDirectory ? "<DIR>" : FormatBytes(SizeBytes);
+    public string SizeDisplay => IsSync
+        ? (SizeBytes > 0 ? FormatBytes(SizeBytes) : "<SYNC>")
+        : (IsDirectory ? "<DIR>" : FormatBytes(SizeBytes));
 
     private static string FormatBytes(long bytes)
     {

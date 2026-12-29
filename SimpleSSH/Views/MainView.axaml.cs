@@ -208,6 +208,8 @@ public partial class MainView : UserControl
             _observedTab.PropertyChanged -= OnObservedTabPropertyChanged;
             _observedTab.AuthPromptShown -= OnTabAuthPromptShown;
             _observedTab.FocusTerminalRequested -= OnTabFocusTerminalRequested;
+            _observedTab.SearchBoxFocusRequested -= OnTabSearchBoxFocusRequested;
+            _observedTab.QuickExecFocusRequested -= OnTabQuickExecFocusRequested;
         }
 
         _observedTab = tab;
@@ -217,6 +219,8 @@ public partial class MainView : UserControl
             _observedTab.PropertyChanged += OnObservedTabPropertyChanged;
             _observedTab.AuthPromptShown += OnTabAuthPromptShown;
             _observedTab.FocusTerminalRequested += OnTabFocusTerminalRequested;
+            _observedTab.SearchBoxFocusRequested += OnTabSearchBoxFocusRequested;
+            _observedTab.QuickExecFocusRequested += OnTabQuickExecFocusRequested;
             UpdateInlineAuthPasswordMask(_observedTab);
         }
 
@@ -285,6 +289,78 @@ public partial class MainView : UserControl
         {
             UpdateInlineAuthPasswordMask(tab);
             FocusAuthPromptEntry();
+        }
+    }
+
+    private void OnTabSearchBoxFocusRequested(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _root.MainViewModel.SelectedTab))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                TerminalSearchEntry.Focus();
+                TerminalSearchEntry.SelectAll();
+            });
+        }
+    }
+
+    private void OnTabQuickExecFocusRequested(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _root.MainViewModel.SelectedTab))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                QuickExecEntry.Focus();
+                QuickExecEntry.SelectAll();
+            });
+        }
+    }
+
+    private void OnTerminalSearchKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_root.MainViewModel.SelectedTab is not { } tab)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            tab.CloseTerminalSearchCommand.Execute(null);
+        }
+        else if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            {
+                tab.FindPreviousSearchMatchCommand.Execute(null);
+            }
+            else
+            {
+                tab.FindNextSearchMatchCommand.Execute(null);
+            }
+        }
+    }
+
+    private void OnQuickExecKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_root.MainViewModel.SelectedTab is not { } tab)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            tab.CloseQuickExecCommand.Execute(null);
+        }
+        else if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            if (tab.RunQuickExecCommand.CanExecute(null))
+            {
+                tab.RunQuickExecCommand.Execute(null);
+            }
         }
     }
 
@@ -850,7 +926,12 @@ public partial class MainView : UserControl
         Interlocked.Exchange(ref _overlayExportTcs, null)?.TrySetResult(null);
     }
 
-    private async Task<bool> ShowOverlayConfirmAsync(string title, string message, string confirmButtonText, bool isDestructive)
+    private async Task<bool> ShowOverlayConfirmAsync(
+        string title,
+        string message,
+        string confirmButtonText,
+        bool isDestructive,
+        string cancelButtonText)
     {
         var stale = Interlocked.Exchange(ref _overlayConfirmTcs, null);
         stale?.TrySetResult(false);
@@ -863,6 +944,7 @@ public partial class MainView : UserControl
             OverlayConfirmTitle.Text = title;
             OverlayConfirmMessage.Text = message;
             OverlayConfirmAcceptButton.Content = string.IsNullOrWhiteSpace(confirmButtonText) ? "Confirm" : confirmButtonText;
+            OverlayConfirmCancelButton.Content = string.IsNullOrWhiteSpace(cancelButtonText) ? "Cancel" : cancelButtonText;
             OverlayConfirmAcceptButton.Classes.Remove("accent");
             OverlayConfirmAcceptButton.Classes.Remove("danger");
             OverlayConfirmAcceptButton.Classes.Add(isDestructive ? "danger" : "accent");

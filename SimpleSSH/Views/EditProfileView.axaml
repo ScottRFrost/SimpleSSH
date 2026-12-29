@@ -251,6 +251,18 @@
                             <ComboBox ItemsSource="{Binding EncodingOptions}" SelectedItem="{Binding EncodingName}" />
                         </StackPanel>
                     </Grid>
+
+                    <Border Height="1" Background="{DynamicResource OutlineVariantBrush}" />
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Enable OS-level TCP Keep-Alive (SO_KEEPALIVE)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableTcpKeepAlive}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Enable active idle connection probe (3-strike retry)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableActiveConnectionProbe}" OnContent="" OffContent="" />
+                    </Grid>
                 </StackPanel>
             </Border>
 
@@ -287,6 +299,33 @@
                             <TextBox Text="{Binding ProxyPassword}" PasswordChar="●" />
                         </StackPanel>
                     </Grid>
+
+                    <Border Height="1" Background="{DynamicResource OutlineVariantBrush}" />
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="SSH Jump Host / Bastion (ProxyJump)" FontSize="12" FontWeight="Medium" />
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <ComboBox Grid.Column="0"
+                                      HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding AvailableJumpHostProfiles}"
+                                      SelectedItem="{Binding SelectedJumpHostProfile}"
+                                      PlaceholderText="None (direct connection)">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="models:SshConnectionProfile">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <Button Grid.Column="1"
+                                    Classes="pill"
+                                    Content="Clear"
+                                    IsVisible="{Binding HasJumpHostProfile}"
+                                    Command="{Binding ClearJumpHostCommand}" />
+                        </Grid>
+                        <TextBlock Classes="body-sm"
+                                   Text="Tunnels SSH and SFTP traffic through the selected bastion profile (multi-hop chaining supported)."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
@@ -327,6 +366,57 @@
                             <TextBox Text="{Binding TerminalHeightPixels}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
                     </Grid>
+
+                    <Border Height="1" Background="{DynamicResource OutlineVariantBrush}" />
+
+                    <StackPanel Spacing="10">
+                        <TextBlock Classes="label-sm" Text="SESSION TERMINAL FEATURES" />
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="OSC 52 Clipboard Copy (Write)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AllowOsc52Write}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="OSC 52 Clipboard Paste (Read)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AllowOsc52Read}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Dynamic Tab Titles (OSC 0 / OSC 2)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableDynamicTitle}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Synchronized Output (DECSET 2026)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableSynchronizedOutput}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Focus In/Out Reporting (DECSET 1004)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableFocusReporting}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Kitty Keyboard Protocol (CSI u)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableKittyKeyboard}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Clickable Hyperlinks (OSC 8)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableHyperlinks}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Bell, Progress &amp; Notifications (BEL / OSC 9 / 777)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableBellAndNotifications}" OnContent="" OffContent="" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Grid.Column="0" Text="Explicit PTY UTF-8 &amp; Backspace Modes (IUTF8 / VERASE)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnablePtyUtf8Mode}" OnContent="" OffContent="" />
+                        </Grid>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

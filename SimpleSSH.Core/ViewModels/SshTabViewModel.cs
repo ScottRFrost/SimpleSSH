@@ -19,13 +19,18 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
     private readonly ObservableCollection<ManagedSshKey> _availableKeys;
     private readonly Action? _openKeyManagerAction;
     private readonly Func<string, string, Task<bool>>? _verifyRevealSecretsAsync;
+    private readonly IClipboardService? _clipboardService;
     private readonly SshTerminalSession? _session;
     private readonly LocalTerminalSession? _localSession;
     private readonly string _localShellCommand = string.Empty;
     private readonly string _localShellArguments = string.Empty;
     private SshConnectionProfile _profileSnapshot;
     private Guid? _sourceProfileId;
+    private string _baseTitle = string.Empty;
     private TaskCompletionSource<string?>? _pendingAuthPromptTcs;
+    private Timer? _notificationTimer;
+    private CancellationTokenSource? _quickExecCts;
+    private List<TerminalSearchMatch> _terminalSearchMatches = [];
 
     public SshTabViewModel(
         SshConnectionManager connectionManager,
@@ -33,8 +38,9 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         ObservableCollection<ManagedSshKey> availableKeys,
         Action? openKeyManagerAction = null,
         AppSettings? defaults = null,
-        Func<string, string, Task<bool>>? verifyRevealSecretsAsync = null)
-        : this(connectionManager, uiDispatcher, availableKeys, openKeyManagerAction, defaults, sftpSession: null, localSession: null, localShellCommand: string.Empty, localShellArguments: string.Empty, title: "New Connection", verifyRevealSecretsAsync: verifyRevealSecretsAsync)
+        Func<string, string, Task<bool>>? verifyRevealSecretsAsync = null,
+        IClipboardService? clipboardService = null)
+        : this(connectionManager, uiDispatcher, availableKeys, openKeyManagerAction, defaults, sftpSession: null, localSession: null, localShellCommand: string.Empty, localShellArguments: string.Empty, title: "New Connection", verifyRevealSecretsAsync: verifyRevealSecretsAsync, clipboardService: clipboardService)
     {
     }
 
@@ -51,13 +57,15 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         string title,
         bool isPortForwardsTab = false,
         Func<string, string, Task<bool>>? verifyRevealSecretsAsync = null,
-        EditProfileViewModel? editProfileSession = null)
+        EditProfileViewModel? editProfileSession = null,
+        IClipboardService? clipboardService = null)
     {
         _connectionManager = connectionManager;
         _uiDispatcher = uiDispatcher;
         _availableKeys = availableKeys;
         _openKeyManagerAction = openKeyManagerAction;
         _verifyRevealSecretsAsync = verifyRevealSecretsAsync;
+        _clipboardService = clipboardService;
         SftpSession = sftpSession;
         IsSftpTab = sftpSession is not null;
         _localSession = localSession;
@@ -70,30 +78,46 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
 
         Id = Guid.NewGuid();
 
-        if (IsLocalShellTab && _localSession is not null)
-        {
-            _localSession.OutputUpdated += OnSessionOutputUpdated;
-            _localSession.StateChanged += OnSessionStateChanged;
-            _localSession.BannerChanged += OnSessionBannerChanged;
-        }
-        else if (!IsSftpTab && !IsPortForwardsTab)
-        {
-            _session = new SshTerminalSession(connectionManager, Id);
-            _session.OutputUpdated += OnSessionOutputUpdated;
-            _session.StateChanged += OnSessionStateChanged;
-            _session.BannerChanged += OnSessionBannerChanged;
-            _session.PasswordPromptStateChanged += OnSessionPasswordPromptStateChanged;
-        }
-
         var settings = defaults ?? new AppSettings();
         _profileSnapshot = new SshConnectionProfile
         {
             TimeoutSeconds = settings.DefaultTimeoutSeconds,
             KeepAliveIntervalSeconds = settings.DefaultKeepAliveSeconds,
             Columns = settings.DefaultColumns,
-            Rows = settings.DefaultRows
+            Rows = settings.DefaultRows,
+            AllowOsc52Write = settings.Osc52WriteEnabled,
+            AllowOsc52Read = settings.Osc52ReadEnabled,
+            EnableDynamicTitle = settings.DynamicTabTitlesEnabled,
+            EnableSynchronizedOutput = settings.SynchronizedOutputEnabled,
+            EnableFocusReporting = settings.FocusReportingEnabled,
+            EnableKittyKeyboard = settings.KittyKeyboardProtocolEnabled,
+            EnableHyperlinks = settings.Osc8HyperlinksEnabled,
+            EnableBellAndNotifications = settings.TerminalBellAndNotificationsEnabled,
+            EnablePtyUtf8Mode = settings.ExplicitPtyUtf8Mode,
+            EnableTcpKeepAlive = settings.TcpKeepAliveEnabled,
+            EnableActiveConnectionProbe = settings.ActiveConnectionProbeEnabled
         };
 
+        if (IsLocalShellTab && _localSession is not null)
+        {
+            _localSession.OutputUpdated += OnSessionOutputUpdated;
+            _localSession.StateChanged += OnSessionStateChanged;
+            _localSession.BannerChanged += OnSessionBannerChanged;
+            _localSession.UpdateTerminalOptions(settings.ToTerminalFeatureOptions());
+            SubscribeBufferEvents(_localSession.Buffer);
+        }
+        else if (!IsSftpTab && !IsPortForwardsTab && !IsEditProfileTab)
+        {
+            _session = new SshTerminalSession(connectionManager, Id);
+            _session.OutputUpdated += OnSessionOutputUpdated;
+            _session.StateChanged += OnSessionStateChanged;
+            _session.BannerChanged += OnSessionBannerChanged;
+            _session.PasswordPromptStateChanged += OnSessionPasswordPromptStateChanged;
+            _session.UpdateTerminalOptions(settings.ToTerminalFeatureOptions());
+            SubscribeBufferEvents(_session.Buffer);
+        }
+
+        _baseTitle = title;
         Title = title;
         State = SessionState.Disconnected;
         StatusText = "Ready";
@@ -172,7 +196,8 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         SshConnectionManager connectionManager,
         IUiDispatcher uiDispatcher,
         ObservableCollection<ManagedSshKey> availableKeys,
-        AppSettings settings)
+        AppSettings settings,
+        IClipboardService? clipboardService = null)
     {
         var shellCommand = string.IsNullOrWhiteSpace(settings.LocalShellCommand)
             ? LocalShellDefaults.GetDefaultShellCommand()
@@ -191,7 +216,8 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
             localSession: localSession,
             localShellCommand: shellCommand,
             localShellArguments: shellArgs,
-            title: $"Local: {displayName}")
+            title: $"Local: {displayName}",
+            clipboardService: clipboardService)
         {
             ShowTerminalView = true,
             ServerBanner = "Local PTY"
@@ -321,12 +347,131 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
 
     public event EventHandler? FocusTerminalRequested;
 
+    public event EventHandler? SearchStateChanged;
+
+    public event EventHandler? SearchBoxFocusRequested;
+
+    public event EventHandler? QuickExecFocusRequested;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(WorkbenchHeaderTitle))]
     public partial string Title { get; set; }
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; }
+
+    partial void OnIsSelectedChanged(bool value)
+    {
+        if (value && HasUnreadBell)
+        {
+            HasUnreadBell = false;
+        }
+    }
+
+    [ObservableProperty]
+    public partial bool HasUnreadBell { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTerminalProgress))]
+    [NotifyPropertyChangedFor(nameof(IsTerminalProgressIndeterminate))]
+    [NotifyPropertyChangedFor(nameof(IsTerminalProgressError))]
+    [NotifyPropertyChangedFor(nameof(TerminalProgressColor))]
+    public partial TerminalProgressKind TerminalProgressKind { get; set; } = TerminalProgressKind.Hidden;
+
+    [ObservableProperty]
+    public partial int TerminalProgressPercent { get; set; }
+
+    public bool HasTerminalProgress => TerminalProgressKind != TerminalProgressKind.Hidden;
+
+    public bool IsTerminalProgressIndeterminate => TerminalProgressKind == TerminalProgressKind.Indeterminate;
+
+    public bool IsTerminalProgressError => TerminalProgressKind == TerminalProgressKind.Error;
+
+    public string TerminalProgressColor => TerminalProgressKind switch
+    {
+        TerminalProgressKind.Error => "#FF6B6B",
+        TerminalProgressKind.Paused => "#FCE100",
+        _ => "#4CC2FF"
+    };
+
+    [ObservableProperty]
+    public partial bool IsNotificationBannerVisible { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNotificationTitle))]
+    public partial string NotificationTitle { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string NotificationBody { get; set; } = string.Empty;
+
+    public bool HasNotificationTitle => !string.IsNullOrWhiteSpace(NotificationTitle);
+
+    // Inline terminal search (Ctrl+Shift+F)
+    [ObservableProperty]
+    public partial bool IsTerminalSearchVisible { get; set; }
+
+    [ObservableProperty]
+    public partial string TerminalSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool TerminalSearchCaseSensitive { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TerminalSearchMatchSummary))]
+    public partial int CurrentSearchMatchIndex { get; set; } = -1;
+
+    public IReadOnlyList<TerminalSearchMatch> TerminalSearchMatches => _terminalSearchMatches;
+
+    public bool HasSearchMatches => _terminalSearchMatches.Count > 0;
+
+    public string TerminalSearchMatchSummary
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(TerminalSearchQuery))
+            {
+                return string.Empty;
+            }
+            return _terminalSearchMatches.Count == 0
+                ? "0/0"
+                : $"{CurrentSearchMatchIndex + 1}/{_terminalSearchMatches.Count}";
+        }
+    }
+
+    partial void OnTerminalSearchQueryChanged(string value)
+    {
+        RunTerminalSearch(jumpToMatch: true);
+    }
+
+    partial void OnTerminalSearchCaseSensitiveChanged(bool value)
+    {
+        RunTerminalSearch(jumpToMatch: true);
+    }
+
+    // Inline quick remote command runner (SshClient.CreateCommand)
+    [ObservableProperty]
+    public partial bool IsQuickExecVisible { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRunQuickExec))]
+    public partial string QuickExecCommandText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRunQuickExec))]
+    public partial bool IsQuickExecRunning { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQuickExecOutput))]
+    public partial string QuickExecOutput { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string QuickExecExitSummary { get; set; } = string.Empty;
+
+    public bool HasQuickExecOutput => !string.IsNullOrEmpty(QuickExecOutput);
+
+    public bool ShowQuickExecButton => !IsSftpTab && !IsLocalShellTab && !IsPortForwardsTab && !IsEditProfileTab && IsConnected;
+
+    public bool CanRunQuickExec => ShowQuickExecButton && !IsQuickExecRunning && !string.IsNullOrWhiteSpace(QuickExecCommandText);
 
     [ObservableProperty]
     public partial bool IsDragging { get; set; }
@@ -337,6 +482,8 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(CanConnect))]
     [NotifyPropertyChangedFor(nameof(ShowFillPasswordButton))]
     [NotifyPropertyChangedFor(nameof(ShowSftpToolbarButton))]
+    [NotifyPropertyChangedFor(nameof(ShowQuickExecButton))]
+    [NotifyPropertyChangedFor(nameof(CanRunQuickExec))]
     [NotifyPropertyChangedFor(nameof(ShowSaveConnectionButton))]
     [NotifyPropertyChangedFor(nameof(TerminalStatusSummary))]
     public partial SessionState State { get; set; }
@@ -557,12 +704,16 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
 
         if (!IsConnected && !IsSftpTab)
         {
-            Title = !string.IsNullOrWhiteSpace(profile.Name)
+            var nextTitle = !string.IsNullOrWhiteSpace(profile.Name)
                 ? profile.Name
                 : !string.IsNullOrWhiteSpace(Username) && !string.IsNullOrWhiteSpace(Host)
                     ? $"{Username}@{Host}"
                     : "New Connection";
+            _baseTitle = nextTitle;
+            Title = nextTitle;
         }
+
+        _session?.UpdateTerminalOptions(profile.ToTerminalFeatureOptions());
 
         OnPropertyChanged(nameof(EncodingDisplay));
         OnPropertyChanged(nameof(TerminalEncodingAndDimensions));
@@ -608,6 +759,28 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         {
             _profileSnapshot.KeepAliveIntervalSeconds = SshConnectionManager.NormalizeKeepAliveSeconds(keepAliveSeconds);
         }
+    }
+
+    public void UpdateTerminalOptionsForProfile(SshConnectionProfile profile)
+    {
+        if (SourceProfileId != profile.Id)
+        {
+            return;
+        }
+
+        _profileSnapshot.JumpHostProfileId = profile.JumpHostProfileId;
+        _profileSnapshot.AllowOsc52Write = profile.AllowOsc52Write;
+        _profileSnapshot.AllowOsc52Read = profile.AllowOsc52Read;
+        _profileSnapshot.EnableDynamicTitle = profile.EnableDynamicTitle;
+        _profileSnapshot.EnableSynchronizedOutput = profile.EnableSynchronizedOutput;
+        _profileSnapshot.EnableFocusReporting = profile.EnableFocusReporting;
+        _profileSnapshot.EnableKittyKeyboard = profile.EnableKittyKeyboard;
+        _profileSnapshot.EnableHyperlinks = profile.EnableHyperlinks;
+        _profileSnapshot.EnableBellAndNotifications = profile.EnableBellAndNotifications;
+        _profileSnapshot.EnablePtyUtf8Mode = profile.EnablePtyUtf8Mode;
+        _profileSnapshot.EnableTcpKeepAlive = profile.EnableTcpKeepAlive;
+        _profileSnapshot.EnableActiveConnectionProbe = profile.EnableActiveConnectionProbe;
+        _session?.UpdateTerminalOptions(profile.ToTerminalFeatureOptions());
     }
 
     public void ResizeTerminal(uint cols, uint rows, uint widthPx, uint heightPx)
@@ -886,9 +1059,11 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
 
         ErrorMessage = string.Empty;
         ShowTerminalView = true;
-        Title = !string.IsNullOrWhiteSpace(_profileSnapshot.Name) && SourceProfileId is not null
+        var nextTitle = !string.IsNullOrWhiteSpace(_profileSnapshot.Name) && SourceProfileId is not null
             ? _profileSnapshot.Name
             : $"{trimmedUser}@{trimmedHost}";
+        _baseTitle = nextTitle;
+        Title = nextTitle;
 
         var effectiveProfile = ToProfile();
         await _session.ConnectAsync(effectiveProfile, PromptInlineAsync);
@@ -961,9 +1136,240 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         tcs?.TrySetResult(null);
     }
 
+    [RelayCommand]
+    private void DismissNotification()
+    {
+        _notificationTimer?.Dispose();
+        _notificationTimer = null;
+        IsNotificationBannerVisible = false;
+        NotificationTitle = string.Empty;
+        NotificationBody = string.Empty;
+    }
+
+    [RelayCommand]
+    private void OpenTerminalSearch()
+    {
+        if (IsSftpTab || IsPortForwardsTab || IsEditProfileTab)
+        {
+            return;
+        }
+
+        IsTerminalSearchVisible = true;
+        if (!string.IsNullOrEmpty(TerminalSearchQuery))
+        {
+            RunTerminalSearch(jumpToMatch: false);
+        }
+        SearchBoxFocusRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void CloseTerminalSearch()
+    {
+        IsTerminalSearchVisible = false;
+        _terminalSearchMatches = [];
+        CurrentSearchMatchIndex = -1;
+        OnPropertyChanged(nameof(TerminalSearchMatches));
+        OnPropertyChanged(nameof(HasSearchMatches));
+        OnPropertyChanged(nameof(TerminalSearchMatchSummary));
+        SearchStateChanged?.Invoke(this, EventArgs.Empty);
+        FocusTerminalRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void FindNextSearchMatch()
+    {
+        if (_terminalSearchMatches.Count == 0)
+        {
+            RunTerminalSearch(jumpToMatch: true);
+            return;
+        }
+
+        CurrentSearchMatchIndex = (CurrentSearchMatchIndex + 1) % _terminalSearchMatches.Count;
+        ScrollToSearchMatch(_terminalSearchMatches[CurrentSearchMatchIndex]);
+        OnPropertyChanged(nameof(TerminalSearchMatchSummary));
+        SearchStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void FindPreviousSearchMatch()
+    {
+        if (_terminalSearchMatches.Count == 0)
+        {
+            RunTerminalSearch(jumpToMatch: true);
+            return;
+        }
+
+        CurrentSearchMatchIndex = (CurrentSearchMatchIndex - 1 + _terminalSearchMatches.Count) % _terminalSearchMatches.Count;
+        ScrollToSearchMatch(_terminalSearchMatches[CurrentSearchMatchIndex]);
+        OnPropertyChanged(nameof(TerminalSearchMatchSummary));
+        SearchStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ToggleTerminalSearchCase()
+    {
+        TerminalSearchCaseSensitive = !TerminalSearchCaseSensitive;
+    }
+
+    private void RunTerminalSearch(bool jumpToMatch)
+    {
+        if (string.IsNullOrEmpty(TerminalSearchQuery))
+        {
+            _terminalSearchMatches = [];
+            CurrentSearchMatchIndex = -1;
+        }
+        else
+        {
+            _terminalSearchMatches = Buffer.FindMatches(TerminalSearchQuery, TerminalSearchCaseSensitive);
+            if (_terminalSearchMatches.Count == 0)
+            {
+                CurrentSearchMatchIndex = -1;
+            }
+            else if (jumpToMatch || CurrentSearchMatchIndex < 0 || CurrentSearchMatchIndex >= _terminalSearchMatches.Count)
+            {
+                CurrentSearchMatchIndex = _terminalSearchMatches.Count - 1;
+                ScrollToSearchMatch(_terminalSearchMatches[CurrentSearchMatchIndex]);
+            }
+        }
+
+        OnPropertyChanged(nameof(TerminalSearchMatches));
+        OnPropertyChanged(nameof(HasSearchMatches));
+        OnPropertyChanged(nameof(TerminalSearchMatchSummary));
+        SearchStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ScrollToSearchMatch(TerminalSearchMatch match)
+    {
+        var scrollback = Buffer.ScrollbackCount;
+        var rows = Math.Max(1, Buffer.Rows);
+        if (Buffer.IsAlternateScreen)
+        {
+            ScrollOffset = 0;
+            return;
+        }
+
+        var currentFirstVirtual = scrollback - ScrollOffset;
+        if (match.VirtualRow >= currentFirstVirtual && match.VirtualRow < currentFirstVirtual + rows)
+        {
+            return;
+        }
+
+        var targetFirstVirtual = Math.Clamp(match.VirtualRow - (rows / 2), 0, scrollback);
+        ScrollOffset = Math.Clamp(scrollback - targetFirstVirtual, 0, scrollback);
+        TerminalOutputUpdated?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ToggleQuickExec()
+    {
+        if (!ShowQuickExecButton)
+        {
+            return;
+        }
+
+        IsQuickExecVisible = !IsQuickExecVisible;
+        if (IsQuickExecVisible)
+        {
+            QuickExecFocusRequested?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            FocusTerminalRequested?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    [RelayCommand]
+    private void CloseQuickExec()
+    {
+        _quickExecCts?.Cancel();
+        IsQuickExecVisible = false;
+        FocusTerminalRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private async Task RunQuickExecAsync()
+    {
+        var cmdText = QuickExecCommandText?.Trim();
+        var connKey = ActiveConnectionKey;
+        if (string.IsNullOrEmpty(cmdText) || string.IsNullOrWhiteSpace(connKey) || IsQuickExecRunning)
+        {
+            return;
+        }
+
+        _quickExecCts?.Cancel();
+        _quickExecCts?.Dispose();
+        _quickExecCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        IsQuickExecRunning = true;
+        QuickExecExitSummary = "Running...";
+        QuickExecOutput = string.Empty;
+
+        try
+        {
+            var result = await _connectionManager.ExecuteRemoteCommandAsync(connKey, cmdText, _quickExecCts.Token);
+            var combined = result.StdOut;
+            if (!string.IsNullOrEmpty(result.StdErr))
+            {
+                combined = string.IsNullOrEmpty(combined)
+                    ? $"[stderr]\n{result.StdErr}"
+                    : $"{combined}\n[stderr]\n{result.StdErr}";
+            }
+
+            QuickExecOutput = string.IsNullOrEmpty(combined) ? "(no output)" : combined.TrimEnd('\r', '\n');
+            QuickExecExitSummary = $"Exit {result.ExitStatus} • {result.Duration.TotalMilliseconds:0} ms";
+        }
+        catch (OperationCanceledException)
+        {
+            QuickExecExitSummary = "Canceled";
+            QuickExecOutput = "Command timed out or was canceled.";
+        }
+        catch (Exception ex)
+        {
+            QuickExecExitSummary = "Error";
+            QuickExecOutput = ex.Message;
+        }
+        finally
+        {
+            IsQuickExecRunning = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task CopyQuickExecOutputAsync()
+    {
+        if (_clipboardService is not null && !string.IsNullOrEmpty(QuickExecOutput))
+        {
+            await _clipboardService.SetTextAsync(QuickExecOutput);
+        }
+    }
+
+    public void ApplyGlobalTerminalOptions(AppSettings settings)
+    {
+        if (SourceProfileId is not null && !IsLocalShellTab)
+        {
+            return;
+        }
+
+        _profileSnapshot.AllowOsc52Write = settings.Osc52WriteEnabled;
+        _profileSnapshot.AllowOsc52Read = settings.Osc52ReadEnabled;
+        _profileSnapshot.EnableDynamicTitle = settings.DynamicTabTitlesEnabled;
+        _profileSnapshot.EnableSynchronizedOutput = settings.SynchronizedOutputEnabled;
+        _profileSnapshot.EnableFocusReporting = settings.FocusReportingEnabled;
+        _profileSnapshot.EnableKittyKeyboard = settings.KittyKeyboardProtocolEnabled;
+        _profileSnapshot.EnableHyperlinks = settings.Osc8HyperlinksEnabled;
+        _profileSnapshot.EnableBellAndNotifications = settings.TerminalBellAndNotificationsEnabled;
+        _profileSnapshot.EnablePtyUtf8Mode = settings.ExplicitPtyUtf8Mode;
+        _profileSnapshot.EnableTcpKeepAlive = settings.TcpKeepAliveEnabled;
+        _profileSnapshot.EnableActiveConnectionProbe = settings.ActiveConnectionProbeEnabled;
+
+        var opts = settings.ToTerminalFeatureOptions();
+        _localSession?.UpdateTerminalOptions(opts);
+        _session?.UpdateTerminalOptions(opts);
+    }
+
     public SshTabViewModel CloneConfiguration()
     {
-        var copy = new SshTabViewModel(_connectionManager, _uiDispatcher, _availableKeys, _openKeyManagerAction, verifyRevealSecretsAsync: _verifyRevealSecretsAsync);
+        var copy = new SshTabViewModel(_connectionManager, _uiDispatcher, _availableKeys, _openKeyManagerAction, verifyRevealSecretsAsync: _verifyRevealSecretsAsync, clipboardService: _clipboardService);
         copy._profileSnapshot = _profileSnapshot.Clone();
         copy.SourceProfileId = SourceProfileId;
         copy.Title = string.IsNullOrWhiteSpace(Host)
@@ -1107,6 +1513,8 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
             State = args.State;
             UpdateStatusAppearance();
             OnPropertyChanged(nameof(ShowFillPasswordButton));
+            OnPropertyChanged(nameof(ShowQuickExecButton));
+            OnPropertyChanged(nameof(CanRunQuickExec));
             ConnectionStateChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -1154,13 +1562,138 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
         };
     }
 
+    private void SubscribeBufferEvents(TerminalBuffer buffer)
+    {
+        buffer.ClipboardWriteRequested += OnBufferClipboardWriteRequested;
+        buffer.ClipboardReadRequested += OnBufferClipboardReadRequested;
+        buffer.TitleChanged += OnBufferTitleChanged;
+        buffer.BellTriggered += OnBufferBellTriggered;
+        buffer.ProgressChanged += OnBufferProgressChanged;
+        buffer.NotificationReceived += OnBufferNotificationReceived;
+    }
+
+    private void UnsubscribeBufferEvents(TerminalBuffer buffer)
+    {
+        buffer.ClipboardWriteRequested -= OnBufferClipboardWriteRequested;
+        buffer.ClipboardReadRequested -= OnBufferClipboardReadRequested;
+        buffer.TitleChanged -= OnBufferTitleChanged;
+        buffer.BellTriggered -= OnBufferBellTriggered;
+        buffer.ProgressChanged -= OnBufferProgressChanged;
+        buffer.NotificationReceived -= OnBufferNotificationReceived;
+    }
+
+    private void OnBufferClipboardWriteRequested(string selection, string text)
+    {
+        if (_clipboardService is null)
+        {
+            return;
+        }
+
+        _uiDispatcher.Post(() =>
+        {
+            _ = _clipboardService.SetTextAsync(text);
+        });
+    }
+
+    private void OnBufferClipboardReadRequested(string selection)
+    {
+        if (_clipboardService is null)
+        {
+            return;
+        }
+
+        _uiDispatcher.Post(() =>
+        {
+            _ = ReplyClipboardReadAsync(selection);
+        });
+    }
+
+    private async Task ReplyClipboardReadAsync(string selection)
+    {
+        try
+        {
+            var text = await _clipboardService!.GetTextAsync() ?? string.Empty;
+            if (IsLocalShellTab)
+            {
+                _localSession?.SendOsc52ClipboardResponse(selection, text);
+            }
+            else
+            {
+                _session?.SendOsc52ClipboardResponse(selection, text);
+            }
+        }
+        catch
+        {
+            // Ignore clipboard access errors.
+        }
+    }
+
+    private void OnBufferTitleChanged(string title)
+    {
+        _uiDispatcher.Post(() =>
+        {
+            Title = string.IsNullOrWhiteSpace(title) ? _baseTitle : title.Trim();
+        });
+    }
+
+    private void OnBufferBellTriggered()
+    {
+        _uiDispatcher.Post(() =>
+        {
+            if (!IsSelected)
+            {
+                HasUnreadBell = true;
+            }
+        });
+    }
+
+    private void OnBufferProgressChanged(TerminalProgressInfo info)
+    {
+        _uiDispatcher.Post(() =>
+        {
+            TerminalProgressKind = info.Kind;
+            TerminalProgressPercent = Math.Clamp(info.Percent, 0, 100);
+        });
+    }
+
+    private void OnBufferNotificationReceived(string title, string body)
+    {
+        _uiDispatcher.Post(() =>
+        {
+            NotificationTitle = title?.Trim() ?? string.Empty;
+            NotificationBody = body?.Trim() ?? string.Empty;
+            IsNotificationBannerVisible = !string.IsNullOrWhiteSpace(NotificationTitle) || !string.IsNullOrWhiteSpace(NotificationBody);
+
+            _notificationTimer?.Dispose();
+            if (IsNotificationBannerVisible)
+            {
+                _notificationTimer = new Timer(_ =>
+                {
+                    _uiDispatcher.Post(() =>
+                    {
+                        IsNotificationBannerVisible = false;
+                        NotificationTitle = string.Empty;
+                        NotificationBody = string.Empty;
+                    });
+                }, null, TimeSpan.FromSeconds(6), Timeout.InfiniteTimeSpan);
+            }
+        });
+    }
+
     public void Dispose()
     {
         var pending = Interlocked.Exchange(ref _pendingAuthPromptTcs, null);
         pending?.TrySetResult(null);
 
+        _notificationTimer?.Dispose();
+        _notificationTimer = null;
+        _quickExecCts?.Cancel();
+        _quickExecCts?.Dispose();
+        _quickExecCts = null;
+
         if (_localSession is not null)
         {
+            UnsubscribeBufferEvents(_localSession.Buffer);
             _localSession.OutputUpdated -= OnSessionOutputUpdated;
             _localSession.StateChanged -= OnSessionStateChanged;
             _localSession.BannerChanged -= OnSessionBannerChanged;
@@ -1169,6 +1702,7 @@ public partial class SshTabViewModel : ObservableObject, IDisposable
 
         if (_session is not null)
         {
+            UnsubscribeBufferEvents(_session.Buffer);
             _session.OutputUpdated -= OnSessionOutputUpdated;
             _session.StateChanged -= OnSessionStateChanged;
             _session.BannerChanged -= OnSessionBannerChanged;

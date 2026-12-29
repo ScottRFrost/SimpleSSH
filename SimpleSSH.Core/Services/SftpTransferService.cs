@@ -340,7 +340,8 @@ public static class SftpTransferService
         bool Enabled,
         int MinFileSizeMb,
         int SegmentCount,
-        Func<CancellationToken, Task<SftpClient>> AcquireWorkerClientAsync);
+        Func<CancellationToken, Task<SftpClient>> AcquireWorkerClientAsync,
+        Action<SftpClient>? ReleaseWorkerClient = null);
 
     public static List<ByteRangeSegment> ComputeSegments(
         long totalBytes,
@@ -1049,7 +1050,18 @@ public static class SftpTransferService
                 {
                     foreach (var extra in extraClients)
                     {
-                        try { extra.Dispose(); } catch { }
+                        try
+                        {
+                            if (segmentedOptions.ReleaseWorkerClient is { } release)
+                            {
+                                release(extra);
+                            }
+                            else
+                            {
+                                extra.Dispose();
+                            }
+                        }
+                        catch { }
                     }
                 }
             }
@@ -1595,6 +1607,609 @@ public static class SftpTransferService
         {
             await client.CreateDirectoryAsync(remoteDir, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    public static (List<SyncDirectoryEntry> Dirs, List<SyncFileEntry> Files) ScanLocalSyncTree(
+        string localRoot,
+        CancellationToken cancellationToken)
+    {
+        var dirs = new List<SyncDirectoryEntry>();
+        var files = new List<SyncFileEntry>();
+
+        if (string.IsNullOrWhiteSpace(localRoot) ||
+            string.Equals(localRoot, WindowsDrivesRoot, StringComparison.Ordinal) ||
+            !Directory.Exists(localRoot))
+        {
+            return (dirs, files);
+        }
+
+        CollectLocalSyncTree(localRoot, string.Empty, dirs, files, cancellationToken);
+        return (dirs, files);
+    }
+
+    private static void CollectLocalSyncTree(
+        string currentDir,
+        string relativePrefix,
+        List<SyncDirectoryEntry> dirs,
+        List<SyncFileEntry> files,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var dirInfo = new DirectoryInfo(currentDir);
+
+        foreach (var file in dirInfo.EnumerateFiles())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rel = relativePrefix.Length == 0 ? file.Name : $"{relativePrefix}/{file.Name}";
+            files.Add(new SyncFileEntry(rel, file.FullName, file.Length));
+        }
+
+        foreach (var sub in dirInfo.EnumerateDirectories())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (sub.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                continue;
+            }
+
+            var rel = relativePrefix.Length == 0 ? sub.Name : $"{relativePrefix}/{sub.Name}";
+            dirs.Add(new SyncDirectoryEntry(rel, sub.FullName));
+            CollectLocalSyncTree(sub.FullName, rel, dirs, files, cancellationToken);
+        }
+    }
+
+    public static async Task<(List<SyncDirectoryEntry> Dirs, List<SyncFileEntry> Files)> ScanRemoteSyncTreeAsync(
+        SftpClient client,
+        string remoteRoot,
+        CancellationToken cancellationToken)
+    {
+        var dirs = new List<SyncDirectoryEntry>();
+        var files = new List<SyncFileEntry>();
+
+        if (string.IsNullOrWhiteSpace(remoteRoot))
+        {
+            return (dirs, files);
+        }
+
+        var exists = await client.ExistsAsync(remoteRoot, cancellationToken).ConfigureAwait(false);
+        if (!exists)
+        {
+            return (dirs, files);
+        }
+
+        await CollectRemoteSyncTreeAsync(client, remoteRoot, string.Empty, dirs, files, cancellationToken)
+            .ConfigureAwait(false);
+        return (dirs, files);
+    }
+
+    private static async Task CollectRemoteSyncTreeAsync(
+        SftpClient client,
+        string currentRemoteDir,
+        string relativePrefix,
+        List<SyncDirectoryEntry> dirs,
+        List<SyncFileEntry> files,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await foreach (var entry in client.ListDirectoryAsync(currentRemoteDir, cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.Name is "." or ".." || entry.IsSymbolicLink)
+            {
+                continue;
+            }
+
+            var rel = relativePrefix.Length == 0 ? entry.Name : $"{relativePrefix}/{entry.Name}";
+            if (entry.IsDirectory)
+            {
+                dirs.Add(new SyncDirectoryEntry(rel, entry.FullName));
+                await CollectRemoteSyncTreeAsync(client, entry.FullName, rel, dirs, files, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                files.Add(new SyncFileEntry(rel, entry.FullName, Math.Max(0L, entry.Length)));
+            }
+        }
+    }
+
+    public static SftpFolderSyncPlan ComputeFolderSyncPlan(
+        bool isUpload,
+        string sourceRoot,
+        string destinationRoot,
+        IReadOnlyList<SyncDirectoryEntry> sourceDirs,
+        IReadOnlyList<SyncFileEntry> sourceFiles,
+        IReadOnlyList<SyncDirectoryEntry> destDirs,
+        IReadOnlyList<SyncFileEntry> destFiles,
+        StringComparer? pathComparer = null)
+    {
+        var comparer = pathComparer ?? (isUpload
+            ? StringComparer.Ordinal
+            : (OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal));
+
+        var sourceDirSet = new HashSet<string>(comparer);
+        foreach (var d in sourceDirs)
+        {
+            sourceDirSet.Add(d.RelativePath);
+        }
+
+        var sourceFileSet = new HashSet<string>(comparer);
+        foreach (var f in sourceFiles)
+        {
+            sourceFileSet.Add(f.RelativePath);
+        }
+
+        var destDirSet = new HashSet<string>(comparer);
+        foreach (var d in destDirs)
+        {
+            destDirSet.Add(d.RelativePath);
+        }
+
+        var destFileMap = new Dictionary<string, SyncFileEntry>(comparer);
+        foreach (var f in destFiles)
+        {
+            destFileMap[f.RelativePath] = f;
+        }
+
+        string BuildDestinationPath(string relativePath) => isUpload
+            ? CombineRemotePath(destinationRoot, relativePath)
+            : Path.Combine(destinationRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
+
+        var dirsToCreate = sourceDirs
+            .Where(d => !destDirSet.Contains(d.RelativePath))
+            .OrderBy(d => CountSlashes(d.RelativePath))
+            .ThenBy(d => d.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(d => d.RelativePath, StringComparer.Ordinal)
+            .Select(d => BuildDestinationPath(d.RelativePath))
+            .ToList();
+
+        var filesToTransfer = new List<SyncFileTransferItem>();
+        var unchangedCount = 0;
+
+        foreach (var sf in sourceFiles
+            .OrderBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(f => f.RelativePath, StringComparer.Ordinal))
+        {
+            if (destFileMap.TryGetValue(sf.RelativePath, out var df) && df.SizeBytes == sf.SizeBytes)
+            {
+                unchangedCount++;
+                continue;
+            }
+
+            filesToTransfer.Add(new SyncFileTransferItem(
+                sf.RelativePath,
+                sf.FullPath,
+                BuildDestinationPath(sf.RelativePath),
+                sf.SizeBytes));
+        }
+
+        var filesToDelete = destFiles
+            .Where(f => !sourceFileSet.Contains(f.RelativePath))
+            .OrderBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(f => f.RelativePath, StringComparer.Ordinal)
+            .ToList();
+
+        var dirsToDelete = destDirs
+            .Where(d => !sourceDirSet.Contains(d.RelativePath))
+            .OrderByDescending(d => CountSlashes(d.RelativePath))
+            .ThenByDescending(d => d.RelativePath.Length)
+            .ThenBy(d => d.RelativePath, StringComparer.Ordinal)
+            .ToList();
+
+        return new SftpFolderSyncPlan(
+            isUpload,
+            sourceRoot,
+            destinationRoot,
+            dirsToCreate,
+            filesToTransfer,
+            filesToDelete,
+            dirsToDelete,
+            unchangedCount);
+    }
+
+    public static async Task<SftpFolderSyncPlan> BuildFolderSyncPlanAsync(
+        SftpClient client,
+        bool isUpload,
+        string sourceRoot,
+        string destinationRoot,
+        CancellationToken cancellationToken)
+    {
+        if (isUpload)
+        {
+            var localScanTask = Task.Run(() => ScanLocalSyncTree(sourceRoot, cancellationToken), cancellationToken);
+            var remoteScanTask = ScanRemoteSyncTreeAsync(client, destinationRoot, cancellationToken);
+            await Task.WhenAll(localScanTask, remoteScanTask).ConfigureAwait(false);
+
+            var (srcDirs, srcFiles) = await localScanTask.ConfigureAwait(false);
+            var (dstDirs, dstFiles) = await remoteScanTask.ConfigureAwait(false);
+            return ComputeFolderSyncPlan(true, sourceRoot, destinationRoot, srcDirs, srcFiles, dstDirs, dstFiles);
+        }
+        else
+        {
+            var remoteScanTask = ScanRemoteSyncTreeAsync(client, sourceRoot, cancellationToken);
+            var localScanTask = Task.Run(() => ScanLocalSyncTree(destinationRoot, cancellationToken), cancellationToken);
+            await Task.WhenAll(remoteScanTask, localScanTask).ConfigureAwait(false);
+
+            var (srcDirs, srcFiles) = await remoteScanTask.ConfigureAwait(false);
+            var (dstDirs, dstFiles) = await localScanTask.ConfigureAwait(false);
+            return ComputeFolderSyncPlan(false, sourceRoot, destinationRoot, srcDirs, srcFiles, dstDirs, dstFiles);
+        }
+    }
+
+    public static string FormatSyncDeleteConfirmationMessage(
+        SftpFolderSyncPlan plan,
+        string displayName,
+        int maxDisplayedFiles = 20)
+    {
+        var limit = Math.Max(1, maxDisplayedFiles);
+        var targetLocation = plan.IsUpload ? "remote" : "local";
+        var transferSummary = plan.FilesToTransfer.Count > 0
+            ? $"{plan.FilesToTransfer.Count} missing or changed file(s) will be transferred."
+            : "No files need to be transferred.";
+
+        var lines = new List<string>();
+        if (plan.FilesToDelete.Count > 0)
+        {
+            lines.Add($"Syncing '{displayName}' will delete {plan.FilesToDelete.Count} extra {targetLocation} file(s):");
+            lines.Add(string.Empty);
+
+            var shown = Math.Min(plan.FilesToDelete.Count, limit);
+            for (var i = 0; i < shown; i++)
+            {
+                lines.Add($"• {plan.FilesToDelete[i].RelativePath}");
+            }
+
+            var remaining = plan.FilesToDelete.Count - shown;
+            if (remaining > 0)
+            {
+                lines.Add($"... and {remaining} more file(s)");
+            }
+
+            if (plan.DirectoriesToDelete.Count > 0)
+            {
+                lines.Add(string.Empty);
+                lines.Add($"({plan.DirectoriesToDelete.Count} extra empty folder(s) will also be removed.)");
+            }
+        }
+        else
+        {
+            lines.Add($"Syncing '{displayName}' will remove {plan.DirectoriesToDelete.Count} extra {targetLocation} folder(s):");
+            lines.Add(string.Empty);
+
+            var shown = Math.Min(plan.DirectoriesToDelete.Count, limit);
+            for (var i = 0; i < shown; i++)
+            {
+                lines.Add($"• {plan.DirectoriesToDelete[i].RelativePath}/");
+            }
+
+            var remaining = plan.DirectoriesToDelete.Count - shown;
+            if (remaining > 0)
+            {
+                lines.Add($"... and {remaining} more folder(s)");
+            }
+        }
+
+        lines.Add(string.Empty);
+        lines.Add(transferSummary);
+        lines.Add(plan.FilesToTransfer.Count > 0 || plan.DirectoriesToCreate.Count > 0
+            ? "Delete these extra items? Choose Yes to delete them and transfer updates, or No to keep them and only transfer updates."
+            : "Delete these extra items?");
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    public static async Task<SftpFolderSyncResult> ExecuteFolderSyncAsync(
+        SftpClient client,
+        SftpFolderSyncPlan plan,
+        bool deleteExtraEntries,
+        IProgress<TransferProgressInfo>? progress,
+        CancellationToken cancellationToken,
+        SegmentedDownloadOptions? segmentedOptions = null)
+    {
+        if (plan.IsUpload && string.Equals(plan.SourceRoot, WindowsDrivesRoot, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Open a local directory before syncing.");
+        }
+
+        if (!plan.IsUpload && string.Equals(plan.DestinationRoot, WindowsDrivesRoot, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Open a local directory before syncing.");
+        }
+
+        var pathComparer = plan.IsUpload
+            ? StringComparer.Ordinal
+            : (OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        var alreadyDeletedFiles = new HashSet<string>(pathComparer);
+        var alreadyDeletedDirs = new HashSet<string>(pathComparer);
+        var deletedFilesCount = 0;
+        var deletedDirsCount = 0;
+
+        // 1. If deleting extra entries, remove file/directory name collisions before creating/transferring.
+        if (deleteExtraEntries)
+        {
+            var dirsToCreateSet = new HashSet<string>(plan.DirectoriesToCreate, pathComparer);
+            foreach (var file in plan.FilesToDelete)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!dirsToCreateSet.Contains(file.FullPath))
+                {
+                    continue;
+                }
+
+                await DeleteSyncFileAsync(client, plan.IsUpload, file.FullPath, cancellationToken).ConfigureAwait(false);
+                alreadyDeletedFiles.Add(file.RelativePath);
+                deletedFilesCount++;
+            }
+
+            var incomingFilePaths = new HashSet<string>(plan.FilesToTransfer.Select(f => f.DestinationPath), pathComparer);
+            foreach (var dir in plan.DirectoriesToDelete)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (alreadyDeletedDirs.Contains(dir.RelativePath) || !incomingFilePaths.Contains(dir.FullPath))
+                {
+                    continue;
+                }
+
+                await DeleteSyncDirectoryRecursiveAsync(client, plan.IsUpload, dir.FullPath, cancellationToken).ConfigureAwait(false);
+                var prefix = dir.RelativePath + "/";
+
+                foreach (var childFile in plan.FilesToDelete)
+                {
+                    if (childFile.RelativePath.StartsWith(prefix, pathComparer == StringComparer.OrdinalIgnoreCase
+                            ? StringComparison.OrdinalIgnoreCase
+                            : StringComparison.Ordinal) &&
+                        alreadyDeletedFiles.Add(childFile.RelativePath))
+                    {
+                        deletedFilesCount++;
+                    }
+                }
+
+                foreach (var childDir in plan.DirectoriesToDelete)
+                {
+                    if ((pathComparer.Equals(childDir.RelativePath, dir.RelativePath) ||
+                         childDir.RelativePath.StartsWith(prefix, pathComparer == StringComparer.OrdinalIgnoreCase
+                             ? StringComparison.OrdinalIgnoreCase
+                             : StringComparison.Ordinal)) &&
+                        alreadyDeletedDirs.Add(childDir.RelativePath))
+                    {
+                        deletedDirsCount++;
+                    }
+                }
+            }
+        }
+
+        // 2. Ensure destination root & missing subdirectories exist (shallowest first).
+        if (plan.IsUpload)
+        {
+            await EnsureRemoteDirectoryExistsAsync(client, plan.DestinationRoot, cancellationToken).ConfigureAwait(false);
+            foreach (var dir in plan.DirectoriesToCreate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await EnsureRemoteDirectoryExistsAsync(client, dir, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            Directory.CreateDirectory(plan.DestinationRoot);
+            foreach (var dir in plan.DirectoriesToCreate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(dir);
+            }
+        }
+
+        // 3. Validate remote capacity and transfer missing or size-mismatched files.
+        var totalFiles = plan.FilesToTransfer.Count;
+        var totalBytes = plan.TotalTransferBytes;
+        long completedBytes = 0;
+
+        if (plan.IsUpload && totalBytes > 0)
+        {
+            await ValidateRemoteUploadCapacityAsync(client, plan.DestinationRoot, totalBytes, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        for (var i = 0; i < plan.FilesToTransfer.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var item = plan.FilesToTransfer[i];
+            var fileName = Path.GetFileName(item.RelativePath);
+
+            if (plan.IsUpload)
+            {
+                var remoteParent = GetParentRemotePath(item.DestinationPath);
+                await UploadSingleFileCoreAsync(
+                    client,
+                    item.SourcePath,
+                    item.DestinationPath,
+                    remoteParent,
+                    item.SizeBytes,
+                    fileName,
+                    completedFilesBefore: i,
+                    totalFiles,
+                    completedBytesBefore: completedBytes,
+                    batchTotalBytes: totalBytes,
+                    progress,
+                    cancellationToken).ConfigureAwait(false);
+
+                completedBytes += item.SizeBytes;
+                progress?.Report(new TransferProgressInfo(fileName, i + 1, totalFiles, completedBytes, totalBytes, IsUpload: true));
+            }
+            else
+            {
+                var attrs = await client.GetAttributesAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
+                var remoteSize = attrs.Size >= 0 ? attrs.Size : item.SizeBytes;
+
+                await DownloadSingleFileCoreAsync(
+                    client,
+                    item.SourcePath,
+                    remoteSize,
+                    item.DestinationPath,
+                    fileName,
+                    completedFilesBefore: i,
+                    totalFiles,
+                    completedBytesBefore: completedBytes,
+                    batchTotalBytes: totalBytes,
+                    segmentedOptions,
+                    progress,
+                    cancellationToken).ConfigureAwait(false);
+
+                completedBytes += remoteSize;
+                progress?.Report(new TransferProgressInfo(fileName, i + 1, totalFiles, completedBytes, totalBytes, IsUpload: false));
+            }
+        }
+
+        // 4. Delete extra destination files and directories (deepest-first) when confirmed by user.
+        if (deleteExtraEntries)
+        {
+            foreach (var file in plan.FilesToDelete)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (alreadyDeletedFiles.Contains(file.RelativePath))
+                {
+                    continue;
+                }
+
+                await DeleteSyncFileAsync(client, plan.IsUpload, file.FullPath, cancellationToken).ConfigureAwait(false);
+                alreadyDeletedFiles.Add(file.RelativePath);
+                deletedFilesCount++;
+            }
+
+            foreach (var dir in plan.DirectoriesToDelete)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (alreadyDeletedDirs.Contains(dir.RelativePath))
+                {
+                    continue;
+                }
+
+                if (await TryDeleteEmptySyncDirectoryAsync(client, plan.IsUpload, dir.FullPath, cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    alreadyDeletedDirs.Add(dir.RelativePath);
+                    deletedDirsCount++;
+                }
+            }
+        }
+
+        var skippedDeletes = deleteExtraEntries ? 0 : plan.FilesToDelete.Count;
+        return new SftpFolderSyncResult(
+            plan.FilesToTransfer.Count,
+            deletedFilesCount,
+            deletedDirsCount,
+            plan.UnchangedFileCount,
+            skippedDeletes);
+    }
+
+    private static async Task DeleteSyncFileAsync(
+        SftpClient client,
+        bool isRemote,
+        string fullPath,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return;
+        }
+
+        if (isRemote)
+        {
+            if (fullPath == "/")
+            {
+                throw new InvalidOperationException("Cannot delete root remote directory.");
+            }
+            await client.DeleteFileAsync(fullPath, cancellationToken).ConfigureAwait(false);
+        }
+        else if (File.Exists(fullPath))
+        {
+            File.Delete(fullPath);
+        }
+    }
+
+    private static async Task DeleteSyncDirectoryRecursiveAsync(
+        SftpClient client,
+        bool isRemote,
+        string fullPath,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return;
+        }
+
+        if (isRemote)
+        {
+            if (fullPath == "/")
+            {
+                throw new InvalidOperationException("Cannot delete root remote directory.");
+            }
+            await DeleteRemoteEntryAsync(client, fullPath, isDirectory: true, cancellationToken).ConfigureAwait(false);
+        }
+        else if (Directory.Exists(fullPath))
+        {
+            Directory.Delete(fullPath, recursive: true);
+        }
+    }
+
+    private static async Task<bool> TryDeleteEmptySyncDirectoryAsync(
+        SftpClient client,
+        bool isRemote,
+        string fullPath,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return false;
+        }
+
+        if (isRemote)
+        {
+            if (fullPath == "/")
+            {
+                return false;
+            }
+
+            try
+            {
+                await client.DeleteDirectoryAsync(fullPath, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (SftpException)
+            {
+                // Ignore non-empty remote folders (e.g. if an ignored symlink remained inside).
+                return false;
+            }
+        }
+        else
+        {
+            if (!Directory.Exists(fullPath))
+            {
+                return false;
+            }
+
+            if (Directory.EnumerateFileSystemEntries(fullPath).Any())
+            {
+                return false;
+            }
+
+            Directory.Delete(fullPath, recursive: false);
+            return true;
+        }
+    }
+
+    private static int CountSlashes(string path)
+    {
+        var count = 0;
+        foreach (var ch in path)
+        {
+            if (ch == '/')
+            {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static string FormatPermissions(Renci.SshNet.Sftp.ISftpFile item)

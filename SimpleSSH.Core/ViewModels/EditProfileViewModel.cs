@@ -80,6 +80,8 @@ public partial class EditProfileViewModel : ObservableObject
 
     public ObservableCollection<ManagedSshKey> AvailableKeys => _mainViewModel.ManagedKeys;
 
+    public ObservableCollection<SshConnectionProfile> AvailableJumpHostProfiles { get; } = [];
+
     public bool HasAvailableKeys => AvailableKeys.Count > 0;
 
     public string[] EncodingOptions { get; } = ["utf-8", "ascii", "iso-8859-1", "utf-16"];
@@ -182,6 +184,46 @@ public partial class EditProfileViewModel : ObservableObject
     [ObservableProperty]
     public partial string ProxyPassword { get; set; }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasJumpHostProfile))]
+    public partial SshConnectionProfile? SelectedJumpHostProfile { get; set; }
+
+    public bool HasJumpHostProfile => SelectedJumpHostProfile is not null;
+
+    // Terminal features
+    [ObservableProperty]
+    public partial bool AllowOsc52Write { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool AllowOsc52Read { get; set; }
+
+    [ObservableProperty]
+    public partial bool EnableDynamicTitle { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableSynchronizedOutput { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableFocusReporting { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableKittyKeyboard { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableHyperlinks { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableBellAndNotifications { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnablePtyUtf8Mode { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableTcpKeepAlive { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool EnableActiveConnectionProbe { get; set; } = true;
+
     // ShellStream
     [ObservableProperty]
     public partial string TerminalName { get; set; }
@@ -243,7 +285,18 @@ public partial class EditProfileViewModel : ObservableObject
             TimeoutSeconds = defaults.DefaultTimeoutSeconds,
             KeepAliveIntervalSeconds = defaults.DefaultKeepAliveSeconds,
             Columns = defaults.DefaultColumns,
-            Rows = defaults.DefaultRows
+            Rows = defaults.DefaultRows,
+            AllowOsc52Write = defaults.Osc52WriteEnabled,
+            AllowOsc52Read = defaults.Osc52ReadEnabled,
+            EnableDynamicTitle = defaults.DynamicTabTitlesEnabled,
+            EnableSynchronizedOutput = defaults.SynchronizedOutputEnabled,
+            EnableFocusReporting = defaults.FocusReportingEnabled,
+            EnableKittyKeyboard = defaults.KittyKeyboardProtocolEnabled,
+            EnableHyperlinks = defaults.Osc8HyperlinksEnabled,
+            EnableBellAndNotifications = defaults.TerminalBellAndNotificationsEnabled,
+            EnablePtyUtf8Mode = defaults.ExplicitPtyUtf8Mode,
+            EnableTcpKeepAlive = defaults.TcpKeepAliveEnabled,
+            EnableActiveConnectionProbe = defaults.ActiveConnectionProbeEnabled
         };
 
         _editingOriginal = null;
@@ -300,6 +353,30 @@ public partial class EditProfileViewModel : ObservableObject
         ProxyPort = profile.ProxyPort is > 0 and <= 65535 ? profile.ProxyPort : 1080;
         ProxyUsername = profile.ProxyUsername;
         ProxyPassword = profile.ProxyPassword;
+
+        AvailableJumpHostProfiles.Clear();
+        foreach (var candidate in _mainViewModel.SavedProfiles)
+        {
+            if (candidate.Id != _profileId)
+            {
+                AvailableJumpHostProfiles.Add(candidate);
+            }
+        }
+        SelectedJumpHostProfile = profile.JumpHostProfileId is { } jumpId
+            ? AvailableJumpHostProfiles.FirstOrDefault(p => p.Id == jumpId)
+            : null;
+
+        AllowOsc52Write = profile.AllowOsc52Write;
+        AllowOsc52Read = profile.AllowOsc52Read;
+        EnableDynamicTitle = profile.EnableDynamicTitle;
+        EnableSynchronizedOutput = profile.EnableSynchronizedOutput;
+        EnableFocusReporting = profile.EnableFocusReporting;
+        EnableKittyKeyboard = profile.EnableKittyKeyboard;
+        EnableHyperlinks = profile.EnableHyperlinks;
+        EnableBellAndNotifications = profile.EnableBellAndNotifications;
+        EnablePtyUtf8Mode = profile.EnablePtyUtf8Mode;
+        EnableTcpKeepAlive = profile.EnableTcpKeepAlive;
+        EnableActiveConnectionProbe = profile.EnableActiveConnectionProbe;
 
         TerminalName = string.IsNullOrWhiteSpace(profile.TerminalName) ? "xterm-256color" : profile.TerminalName;
         Columns = profile.Columns > 0 ? profile.Columns : 120;
@@ -425,6 +502,12 @@ public partial class EditProfileViewModel : ObservableObject
         PopulateAlgorithmItems(HmacItems, SshAlgorithmCatalog.DefaultHmacAlgorithms, [], string.Empty);
         StatusMessage = "Reset algorithms to secure defaults (most secure first; insecure algorithms unchecked).";
         ErrorMessage = string.Empty;
+    }
+
+    [RelayCommand]
+    private void ClearJumpHost()
+    {
+        SelectedJumpHostProfile = null;
     }
 
     [RelayCommand]
@@ -657,7 +740,19 @@ public partial class EditProfileViewModel : ObservableObject
             TrustAllHostKeys,
             ExpectedHostKeyFingerprint,
             _portForwards,
-            _lastConnected);
+            _lastConnected,
+            SelectedJumpHostProfile?.Id,
+            AllowOsc52Write,
+            AllowOsc52Read,
+            EnableDynamicTitle,
+            EnableSynchronizedOutput,
+            EnableFocusReporting,
+            EnableKittyKeyboard,
+            EnableHyperlinks,
+            EnableBellAndNotifications,
+            EnablePtyUtf8Mode,
+            EnableTcpKeepAlive,
+            EnableActiveConnectionProbe);
 
         var (profile, error) = ProfileValidator.ValidateAndBuildProfile(input);
         if (profile is null)

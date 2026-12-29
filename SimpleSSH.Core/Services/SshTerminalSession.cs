@@ -87,6 +87,16 @@ public sealed class SshTerminalSession : IDisposable
 
     public string GetPlainText() => _buffer.GetPlainText();
 
+    public void UpdateTerminalOptions(TerminalFeatureOptions options) => _buffer.UpdateOptions(options);
+
+    public void SendOsc52ClipboardResponse(string selection, string text)
+    {
+        if (_state == SessionState.Connected)
+        {
+            WriteToShellStream(TerminalInputEncoder.EncodeOsc52ClipboardResponse(selection, text));
+        }
+    }
+
     public void Resize(uint cols, uint rows, uint widthPx, uint heightPx)
     {
         var clampedCols = Math.Clamp(cols, 20u, 400u);
@@ -241,6 +251,7 @@ public sealed class SshTerminalSession : IDisposable
             effectiveProfile.TerminalHeightPixels = (int)_viewportHeightPx;
         }
 
+        _buffer.UpdateOptions(effectiveProfile.ToTerminalFeatureOptions());
         _buffer.Resize(effectiveProfile.Columns, effectiveProfile.Rows);
         Clear();
 
@@ -479,6 +490,7 @@ public sealed class SshTerminalSession : IDisposable
 
         if (producedOutput && !_disposed)
         {
+            _sharedConnection?.RecordActivity();
             Interlocked.Increment(ref _noEchoProbeGeneration);
             UpdatePasswordPromptDetection();
             OutputUpdated?.Invoke(this, EventArgs.Empty);
@@ -573,7 +585,21 @@ public sealed class SshTerminalSession : IDisposable
 
     private void OnShellClosed(object? sender, EventArgs e)
     {
-        if (!ReferenceEquals(sender, _shellStream) || _sharedConnection is { IsReconnecting: true })
+        if (sender is not ShellStream closedStream || !ReferenceEquals(closedStream, _shellStream) || _sharedConnection is { IsReconnecting: true })
+        {
+            return;
+        }
+
+        _ = HandleShellClosedAsync(closedStream);
+    }
+
+    private async Task HandleShellClosedAsync(ShellStream closedStream)
+    {
+        // SSH.NET fires Session.Disconnected (closing ShellStream) before disposing the socket,
+        // so wait briefly to distinguish a transport drop from a clean remote shell exit.
+        await Task.Delay(250).ConfigureAwait(false);
+
+        if (_disposed || _sharedConnection is { IsReconnecting: true } || !ReferenceEquals(_shellStream, closedStream))
         {
             return;
         }
@@ -584,8 +610,8 @@ public sealed class SshTerminalSession : IDisposable
             return;
         }
 
-        AppendLine("\n[Remote shell closed]");
-        _ = HandleUnexpectedStreamEndAsync(SessionState.Disconnected, string.Empty);
+        AppendLine($"\r\n[{DateTime.Now:HH:mm:ss}] [Remote shell closed]");
+        await HandleUnexpectedStreamEndAsync(SessionState.Disconnected, string.Empty).ConfigureAwait(false);
     }
 
     private void OnSharedConnectionReconnecting(object? sender, string reason)
@@ -599,6 +625,9 @@ public sealed class SshTerminalSession : IDisposable
             oldStream.Closed -= OnShellClosed;
             try { oldStream.Dispose(); } catch { }
         }
+
+        var detail = string.IsNullOrWhiteSpace(reason) ? "connection lost" : reason;
+        AppendLine($"\r\n[{DateTime.Now:HH:mm:ss}] [Connection interrupted: {detail} — reconnecting...]");
     }
 
     private void OnSharedConnectionReconnected(object? sender, EventArgs e)
@@ -652,6 +681,7 @@ public sealed class SshTerminalSession : IDisposable
                 Resize(_viewportCols, _viewportRows, _viewportWidthPx, _viewportHeightPx);
             }
 
+            AppendLine($"[{DateTime.Now:HH:mm:ss}] [Reconnected — new shell session opened]");
             DrainShellStream(newStream);
             StateChanged?.Invoke(this, (SessionState.Connected, string.Empty));
         }

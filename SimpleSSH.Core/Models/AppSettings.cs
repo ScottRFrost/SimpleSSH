@@ -52,4 +52,38 @@ public class AppSettings
     public int? WindowY { get; set; }
 
     public bool WindowIsMaximized { get; set; }
+
+    public bool Osc52WriteEnabled { get; set; } = true;
+
+    public bool Osc52ReadEnabled { get; set; }
+
+    public bool DynamicTabTitlesEnabled { get; set; } = true;
+
+    public bool SynchronizedOutputEnabled { get; set; } = true;
+
+    public bool FocusReportingEnabled { get; set; } = true;
+
+    public bool KittyKeyboardProtocolEnabled { get; set; } = true;
+
+    public bool Osc8HyperlinksEnabled { get; set; } = true;
+
+    public bool TerminalBellAndNotificationsEnabled { get; set; } = true;
+
+    public bool ExplicitPtyUtf8Mode { get; set; } = true;
+
+    public bool TcpKeepAliveEnabled { get; set; } = true;
+
+    public bool ActiveConnectionProbeEnabled { get; set; } = true;
+
+    public bool PreventSleepWhileConnected { get; set; }
+
+    public Terminal.TerminalFeatureOptions ToTerminalFeatureOptions() => new(
+        AllowOsc52Write: Osc52WriteEnabled,
+        AllowOsc52Read: Osc52ReadEnabled,
+        EnableDynamicTitle: DynamicTabTitlesEnabled,
+        EnableSynchronizedOutput: SynchronizedOutputEnabled,
+        EnableFocusReporting: FocusReportingEnabled,
+        EnableKittyKeyboard: KittyKeyboardProtocolEnabled,
+        EnableHyperlinks: Osc8HyperlinksEnabled,
+        EnableBellAndNotifications: TerminalBellAndNotificationsEnabled);
 }

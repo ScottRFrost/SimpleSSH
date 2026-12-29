@@ -465,6 +465,30 @@
                                Text="Sends periodic SSH keep-alive packets on terminal, port forward, and SFTP connections by default. Set to 0 to disable."
                                TextWrapping="Wrap" />
 
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="Enable OS-level TCP Keep-Alive (SO_KEEPALIVE)" TextWrapping="Wrap" />
+                            <TextBlock Classes="body-sm" Text="Sends kernel TCP keep-alive probes on direct connections so NATs/firewalls do not drop idle sockets." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding TcpKeepAliveEnabled}" OnContent="" OffContent="" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="Enable active idle connection probe (every 120s)" TextWrapping="Wrap" />
+                            <TextBlock Classes="body-sm" Text="Periodically verifies idle connections with a no-op round-trip check; requires 3 consecutive failures before reconnecting." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding ActiveConnectionProbeEnabled}" OnContent="" OffContent="" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="Prevent system idle sleep while SSH sessions are open" TextWrapping="Wrap" />
+                            <TextBlock Classes="body-sm" Text="Allows the display to turn off while keeping the OS network stack awake for overnight sessions." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding PreventSleepWhileConnected}" OnContent="" OffContent="" VerticalAlignment="Center" />
+                    </Grid>
+
                     <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
                         <StackPanel Grid.Column="0" Spacing="6">
                             <TextBlock Text="Default Terminal Columns" FontSize="12" FontWeight="Medium" />
@@ -474,6 +498,66 @@
                             <TextBlock Text="Default Terminal Rows" FontSize="12" FontWeight="Medium" />
                             <TextBox Text="{Binding DefaultRows}" FontFamily="{StaticResource MonoFontFamily}" />
                         </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 6: ADVANCED TERMINAL FEATURES -->
+            <Border Classes="fluent-card">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="label-sm" Text="ADVANCED TERMINAL FEATURES" />
+                        <TextBlock Classes="body-sm"
+                                   Text="Default protocol toggles for local shells, quick connections, and newly created profiles."
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="OSC 52 Clipboard Copy (Write) — Zellij / tmux / Neovim" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding Osc52WriteEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="OSC 52 Clipboard Paste (Read)" TextWrapping="Wrap" />
+                            <TextBlock Classes="body-sm" Text="Security note: allows remote apps to read your clipboard. Keep off unless trusted." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding Osc52ReadEnabled}" OnContent="" OffContent="" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Dynamic Tab Titles (OSC 0 / OSC 2)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding DynamicTabTitlesEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Synchronized Output (DECSET 2026)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding SynchronizedOutputEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Focus In/Out Reporting (DECSET 1004)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding FocusReportingEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Kitty Keyboard Protocol (CSI u disambiguation)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding KittyKeyboardProtocolEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Clickable Hyperlinks (OSC 8 — Ctrl+Click)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding Osc8HyperlinksEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Terminal Bell, Progress &amp; Notifications (BEL / OSC 9 / 777)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding TerminalBellAndNotificationsEnabled}" OnContent="" OffContent="" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Grid.Column="0" Text="Explicit PTY UTF-8 &amp; Backspace Modes (IUTF8 / VERASE)" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding ExplicitPtyUtf8Mode}" OnContent="" OffContent="" />
                     </Grid>
                 </StackPanel>
             </Border>

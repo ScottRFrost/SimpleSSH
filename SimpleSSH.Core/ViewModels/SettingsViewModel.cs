@@ -129,6 +129,42 @@ public partial class SettingsViewModel : ObservableObject
     public partial int SegmentedSftpSegmentCount { get; set; } = 5;
 
     [ObservableProperty]
+    public partial bool Osc52WriteEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool Osc52ReadEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool DynamicTabTitlesEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool SynchronizedOutputEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool FocusReportingEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool KittyKeyboardProtocolEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool Osc8HyperlinksEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool TerminalBellAndNotificationsEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool ExplicitPtyUtf8Mode { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool TcpKeepAliveEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool ActiveConnectionProbeEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool PreventSleepWhileConnected { get; set; }
+
+    [ObservableProperty]
     public partial int DefaultTimeoutSeconds { get; set; }
 
     [ObservableProperty]
@@ -203,6 +239,18 @@ public partial class SettingsViewModel : ObservableObject
         SegmentedSftpDownloadsEnabled = current.SegmentedSftpDownloadsEnabled;
         SegmentedSftpMinFileSizeMb = current.SegmentedSftpMinFileSizeMb > 0 ? current.SegmentedSftpMinFileSizeMb : 10;
         SegmentedSftpSegmentCount = current.SegmentedSftpSegmentCount >= 2 ? current.SegmentedSftpSegmentCount : 5;
+        Osc52WriteEnabled = current.Osc52WriteEnabled;
+        Osc52ReadEnabled = current.Osc52ReadEnabled;
+        DynamicTabTitlesEnabled = current.DynamicTabTitlesEnabled;
+        SynchronizedOutputEnabled = current.SynchronizedOutputEnabled;
+        FocusReportingEnabled = current.FocusReportingEnabled;
+        KittyKeyboardProtocolEnabled = current.KittyKeyboardProtocolEnabled;
+        Osc8HyperlinksEnabled = current.Osc8HyperlinksEnabled;
+        TerminalBellAndNotificationsEnabled = current.TerminalBellAndNotificationsEnabled;
+        ExplicitPtyUtf8Mode = current.ExplicitPtyUtf8Mode;
+        TcpKeepAliveEnabled = current.TcpKeepAliveEnabled;
+        ActiveConnectionProbeEnabled = current.ActiveConnectionProbeEnabled;
+        PreventSleepWhileConnected = current.PreventSleepWhileConnected;
         DefaultTimeoutSeconds = current.DefaultTimeoutSeconds;
         DefaultKeepAliveSeconds = current.DefaultKeepAliveSeconds;
         DefaultColumns = current.DefaultColumns;
@@ -397,6 +445,18 @@ public partial class SettingsViewModel : ObservableObject
                 SegmentedSftpDownloadsEnabled = SegmentedSftpDownloadsEnabled,
                 SegmentedSftpMinFileSizeMb = Math.Clamp(SegmentedSftpMinFileSizeMb, 1, 102400),
                 SegmentedSftpSegmentCount = Math.Clamp(SegmentedSftpSegmentCount, 2, 16),
+                Osc52WriteEnabled = Osc52WriteEnabled,
+                Osc52ReadEnabled = Osc52ReadEnabled,
+                DynamicTabTitlesEnabled = DynamicTabTitlesEnabled,
+                SynchronizedOutputEnabled = SynchronizedOutputEnabled,
+                FocusReportingEnabled = FocusReportingEnabled,
+                KittyKeyboardProtocolEnabled = KittyKeyboardProtocolEnabled,
+                Osc8HyperlinksEnabled = Osc8HyperlinksEnabled,
+                TerminalBellAndNotificationsEnabled = TerminalBellAndNotificationsEnabled,
+                ExplicitPtyUtf8Mode = ExplicitPtyUtf8Mode,
+                TcpKeepAliveEnabled = TcpKeepAliveEnabled,
+                ActiveConnectionProbeEnabled = ActiveConnectionProbeEnabled,
+                PreventSleepWhileConnected = PreventSleepWhileConnected,
                 WindowWidth = previousSettings.WindowWidth,
                 WindowHeight = previousSettings.WindowHeight,
                 WindowX = previousSettings.WindowX,

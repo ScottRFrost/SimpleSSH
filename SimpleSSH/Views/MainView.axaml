@@ -43,10 +43,10 @@
                                             MaxWidth="230"
                                             Height="36"
                                             PointerPressed="OnTabBorderPointerPressed">
-                                        <Grid RowDefinitions="2,*" ColumnDefinitions="Auto,*,Auto">
+                                        <Grid RowDefinitions="2,*,2" ColumnDefinitions="Auto,*,Auto,Auto">
                                             <!-- Top Active Accent Strip -->
                                             <Border Grid.Row="0"
-                                                    Grid.ColumnSpan="3"
+                                                    Grid.ColumnSpan="4"
                                                     Height="2"
                                                     Background="{DynamicResource PrimaryBrush}"
                                                     IsVisible="{Binding IsSelected}" />
@@ -70,9 +70,21 @@
                                                        TextTrimming="CharacterEllipsis"
                                                        VerticalAlignment="Center" />
 
+                                            <!-- Unread Bell Indicator -->
+                                            <PathIcon Grid.Row="1"
+                                                      Grid.Column="2"
+                                                      Data="{StaticResource IconBell}"
+                                                      Width="12"
+                                                      Height="12"
+                                                      Margin="4,0,2,0"
+                                                      Foreground="#FCE100"
+                                                      IsVisible="{Binding HasUnreadBell}"
+                                                      ToolTip.Tip="Bell alert"
+                                                      VerticalAlignment="Center" />
+
                                             <!-- Close Tab Button -->
                                             <Button Grid.Row="1"
-                                                    Grid.Column="2"
+                                                    Grid.Column="3"
                                                     Classes="tab-close"
                                                     Margin="4,0,6,0"
                                                     VerticalAlignment="Center"
@@ -81,6 +93,22 @@
                                                     CommandParameter="{Binding}">
                                                 <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
                                             </Button>
+
+                                            <!-- OSC 9;4 Progress Bar -->
+                                            <ProgressBar Grid.Row="2"
+                                                         Grid.ColumnSpan="4"
+                                                         Minimum="0"
+                                                         Maximum="100"
+                                                         Height="2"
+                                                         MinHeight="2"
+                                                         Padding="0"
+                                                         Margin="0"
+                                                         CornerRadius="0"
+                                                         Value="{Binding TerminalProgressPercent}"
+                                                         IsIndeterminate="{Binding IsTerminalProgressIndeterminate}"
+                                                         Foreground="{Binding TerminalProgressColor, Converter={StaticResource HexBrushConverter}}"
+                                                         Background="Transparent"
+                                                         IsVisible="{Binding HasTerminalProgress}" />
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
@@ -761,6 +789,25 @@
                                         </Button>
 
                                         <Button Classes="nav-item"
+                                                ToolTip.Tip="Search terminal output and scrollback (Ctrl+Shift+F)"
+                                                Command="{Binding OpenTerminalSearchCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconSearch}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Find (Ctrl+Shift+F)" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
+                                                IsVisible="{Binding ShowQuickExecButton}"
+                                                ToolTip.Tip="Run a quick non-interactive command over the shared SSH connection"
+                                                Command="{Binding ToggleQuickExecCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <PathIcon Data="{StaticResource IconBolt}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                                <TextBlock Text="Run Command" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button Classes="nav-item"
                                                 Command="{Binding ClearTerminalCommand}">
                                             <StackPanel Orientation="Horizontal" Spacing="10">
                                                 <PathIcon Data="{StaticResource IconClear}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
@@ -885,6 +932,19 @@
                                 </Button>
 
                                 <Button Classes="rail-icon"
+                                        ToolTip.Tip="Find (Ctrl+Shift+F)"
+                                        Command="{Binding OpenTerminalSearchCommand}">
+                                    <PathIcon Data="{StaticResource IconSearch}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
+                                        IsVisible="{Binding ShowQuickExecButton}"
+                                        ToolTip.Tip="Run Command"
+                                        Command="{Binding ToggleQuickExecCommand}">
+                                    <PathIcon Data="{StaticResource IconBolt}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                </Button>
+
+                                <Button Classes="rail-icon"
                                         ToolTip.Tip="Clear Output"
                                         Command="{Binding ClearTerminalCommand}">
                                     <PathIcon Data="{StaticResource IconClear}" Width="16" Height="16" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
@@ -936,44 +996,206 @@
                           RowDefinitions="Auto,*,Auto"
                           Background="{DynamicResource SurfaceLowestBrush}">
 
-                        <!-- Inline Authentication Prompt Bar (2FA TOTP / Password / Keyboard-Interactive) -->
-                        <Border Grid.Row="0"
-                                IsVisible="{Binding IsAuthPromptVisible}"
-                                Background="{DynamicResource SurfaceContainerBrush}"
-                                BorderBrush="{DynamicResource PrimaryBrush}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Margin="12,10,12,4"
-                                Padding="14,10">
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="{Binding AuthPromptInstruction}"
-                                           IsVisible="{Binding HasAuthPromptInstruction}"
-                                           Classes="body-sm"
-                                           TextWrapping="Wrap" />
-                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-                                    <TextBlock Grid.Column="0"
-                                               Classes="mono-md"
-                                               Text="{Binding AuthPromptLabel}"
-                                               VerticalAlignment="Center" />
-                                    <TextBox x:Name="AuthPromptEntry"
-                                             Grid.Column="1"
-                                             Text="{Binding AuthPromptInput}"
-                                             PlaceholderText="{Binding AuthPromptPlaceholder}"
-                                             FontFamily="{StaticResource MonoFontFamily}"
-                                             KeyDown="OnAuthPromptKeyDown"
-                                             VerticalAlignment="Center" />
+                        <!-- Stacked Inline Bars: Auth Prompt, Notifications, Search, Quick Command Runner -->
+                        <StackPanel Grid.Row="0" Spacing="0">
+                            <!-- Inline Authentication Prompt Bar (2FA TOTP / Password / Keyboard-Interactive) -->
+                            <Border IsVisible="{Binding IsAuthPromptVisible}"
+                                    Background="{DynamicResource SurfaceContainerBrush}"
+                                    BorderBrush="{DynamicResource PrimaryBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Margin="12,10,12,4"
+                                    Padding="14,10">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="{Binding AuthPromptInstruction}"
+                                               IsVisible="{Binding HasAuthPromptInstruction}"
+                                               Classes="body-sm"
+                                               TextWrapping="Wrap" />
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                                        <TextBlock Grid.Column="0"
+                                                   Classes="mono-md"
+                                                   Text="{Binding AuthPromptLabel}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBox x:Name="AuthPromptEntry"
+                                                 Grid.Column="1"
+                                                 Text="{Binding AuthPromptInput}"
+                                                 PlaceholderText="{Binding AuthPromptPlaceholder}"
+                                                 FontFamily="{StaticResource MonoFontFamily}"
+                                                 KeyDown="OnAuthPromptKeyDown"
+                                                 VerticalAlignment="Center" />
+                                        <Button Grid.Column="2"
+                                                Classes="accent"
+                                                Content="{Binding AuthPromptSubmitText}"
+                                                Command="{Binding SubmitAuthPromptCommand}"
+                                                VerticalAlignment="Center" />
+                                        <Button Grid.Column="3"
+                                                Content="Cancel"
+                                                Command="{Binding CancelAuthPromptCommand}"
+                                                VerticalAlignment="Center" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- OSC 9 / OSC 777 Notification Banner -->
+                            <Border IsVisible="{Binding IsNotificationBannerVisible}"
+                                    Background="{DynamicResource SurfaceContainerBrush}"
+                                    BorderBrush="{DynamicResource PrimaryBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Margin="12,8,12,4"
+                                    Padding="12,8">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                    <PathIcon Grid.Column="0"
+                                              Data="{StaticResource IconBell}"
+                                              Width="14"
+                                              Height="14"
+                                              Foreground="{DynamicResource PrimaryBrush}"
+                                              VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding NotificationTitle}"
+                                                   IsVisible="{Binding HasNotificationTitle}"
+                                                   FontWeight="SemiBold"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding NotificationBody}"
+                                                   Classes="body-sm"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
                                     <Button Grid.Column="2"
-                                            Classes="accent"
-                                            Content="{Binding AuthPromptSubmitText}"
-                                            Command="{Binding SubmitAuthPromptCommand}"
-                                            VerticalAlignment="Center" />
-                                    <Button Grid.Column="3"
-                                            Content="Cancel"
-                                            Command="{Binding CancelAuthPromptCommand}"
-                                            VerticalAlignment="Center" />
+                                            Classes="tab-close"
+                                            ToolTip.Tip="Dismiss notification"
+                                            Command="{Binding DismissNotificationCommand}"
+                                            VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                    </Button>
                                 </Grid>
-                            </StackPanel>
-                        </Border>
+                            </Border>
+
+                            <!-- Inline Terminal Search Bar (Ctrl+Shift+F) -->
+                            <Border IsVisible="{Binding IsTerminalSearchVisible}"
+                                    Background="{DynamicResource SurfaceContainerBrush}"
+                                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="12,6">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="6">
+                                    <PathIcon Grid.Column="0"
+                                              Data="{StaticResource IconSearch}"
+                                              Width="14"
+                                              Height="14"
+                                              Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                              VerticalAlignment="Center" />
+                                    <TextBox x:Name="TerminalSearchEntry"
+                                             Grid.Column="1"
+                                             Text="{Binding TerminalSearchQuery}"
+                                             PlaceholderText="Find in terminal &amp; scrollback..."
+                                             FontFamily="{StaticResource MonoFontFamily}"
+                                             KeyDown="OnTerminalSearchKeyDown"
+                                             VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2"
+                                               Classes="mono-sm"
+                                               Text="{Binding TerminalSearchMatchSummary}"
+                                               Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                               VerticalAlignment="Center"
+                                               Margin="4,0" />
+                                    <ToggleButton Grid.Column="3"
+                                                  Content="Aa"
+                                                  IsChecked="{Binding TerminalSearchCaseSensitive}"
+                                                  ToolTip.Tip="Match case"
+                                                  Padding="8,4"
+                                                  MinWidth="32"
+                                                  VerticalAlignment="Center" />
+                                    <Button Grid.Column="4"
+                                            Classes="pill"
+                                            ToolTip.Tip="Previous match (Shift+Enter)"
+                                            Command="{Binding FindPreviousSearchMatchCommand}"
+                                            Padding="6,4"
+                                            VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource IconArrowUpSmall}" Width="12" Height="12" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                    </Button>
+                                    <Button Grid.Column="5"
+                                            Classes="pill"
+                                            ToolTip.Tip="Next match (Enter)"
+                                            Command="{Binding FindNextSearchMatchCommand}"
+                                            Padding="6,4"
+                                            VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource IconArrowDownSmall}" Width="12" Height="12" Foreground="{DynamicResource OnSurfaceBrush}" />
+                                    </Button>
+                                    <Button Grid.Column="6"
+                                            Classes="tab-close"
+                                            ToolTip.Tip="Close search (Esc)"
+                                            Command="{Binding CloseTerminalSearchCommand}"
+                                            VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <!-- Inline Quick Remote Command Runner (SshClient.CreateCommand) -->
+                            <Border IsVisible="{Binding IsQuickExecVisible}"
+                                    Background="{DynamicResource SurfaceContainerBrush}"
+                                    BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="12,8">
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                                        <PathIcon Grid.Column="0"
+                                                  Data="{StaticResource IconBolt}"
+                                                  Width="14"
+                                                  Height="14"
+                                                  Foreground="{DynamicResource PrimaryBrush}"
+                                                  VerticalAlignment="Center" />
+                                        <TextBox x:Name="QuickExecEntry"
+                                                 Grid.Column="1"
+                                                 Text="{Binding QuickExecCommandText}"
+                                                 PlaceholderText="Run remote command (e.g. uname -a, df -h)..."
+                                                 FontFamily="{StaticResource MonoFontFamily}"
+                                                 KeyDown="OnQuickExecKeyDown"
+                                                 VerticalAlignment="Center" />
+                                        <Button Grid.Column="2"
+                                                Classes="accent"
+                                                Content="Run"
+                                                IsEnabled="{Binding CanRunQuickExec}"
+                                                Command="{Binding RunQuickExecCommand}"
+                                                VerticalAlignment="Center" />
+                                        <Button Grid.Column="3"
+                                                Classes="tab-close"
+                                                ToolTip.Tip="Close command runner (Esc)"
+                                                Command="{Binding CloseQuickExecCommand}"
+                                                VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" Foreground="{DynamicResource OnSurfaceVariantBrush}" />
+                                        </Button>
+                                    </Grid>
+                                    <Border IsVisible="{Binding HasQuickExecOutput}"
+                                            Background="{DynamicResource SurfaceLowestBrush}"
+                                            BorderBrush="{DynamicResource OutlineVariantBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="6"
+                                            Padding="10,6">
+                                        <StackPanel Spacing="4">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0"
+                                                           Classes="mono-sm"
+                                                           Text="{Binding QuickExecExitSummary}"
+                                                           Foreground="{DynamicResource OnSurfaceVariantBrush}"
+                                                           VerticalAlignment="Center" />
+                                                <Button Grid.Column="1"
+                                                        Classes="pill"
+                                                        Content="Copy Output"
+                                                        Padding="8,2"
+                                                        FontSize="11"
+                                                        Command="{Binding CopyQuickExecOutputCommand}" />
+                                            </Grid>
+                                            <ScrollViewer MaxHeight="160" HorizontalScrollBarVisibility="Auto">
+                                                <TextBlock Text="{Binding QuickExecOutput}"
+                                                           FontFamily="{StaticResource MonoFontFamily}"
+                                                           FontSize="12"
+                                                           TextWrapping="NoWrap" />
+                                            </ScrollViewer>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
 
                         <!-- GPU-Accelerated Interactive Terminal Viewport -->
                         <controls:TerminalViewportControl x:Name="TerminalViewport"
@@ -1112,11 +1334,13 @@
                     Margin="20">
                 <StackPanel Spacing="12">
                     <TextBlock x:Name="OverlayConfirmTitle" Classes="title-lg" />
-                    <TextBlock x:Name="OverlayConfirmMessage"
-                               TextWrapping="Wrap"
-                               FontSize="13" />
+                    <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="OverlayConfirmMessage"
+                                   TextWrapping="Wrap"
+                                   FontSize="13" />
+                    </ScrollViewer>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
-                        <Button Content="Cancel" Click="OnOverlayConfirmCancelClicked" />
+                        <Button x:Name="OverlayConfirmCancelButton" Content="Cancel" Click="OnOverlayConfirmCancelClicked" />
                         <Button x:Name="OverlayConfirmAcceptButton"
                                 Content="Confirm"
                                 Click="OnOverlayConfirmAcceptClicked" />

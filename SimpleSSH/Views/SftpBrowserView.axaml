@@ -242,11 +242,11 @@
                                     <TextBlock Grid.Column="1"
                                                Classes="body-sm"
                                                FontSize="11"
-                                               Text="Double Click to upload/download.  Right Click for more options."
+                                               Text="Ctrl/Shift+Click to select multiple. Double Click to transfer. Right Click for options."
                                                VerticalAlignment="Center" />
                                 </Grid>
 
-                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
                                     <Button Grid.Column="0"
                                             Classes="pill"
                                             Width="34"
@@ -275,12 +275,26 @@
                                             Command="{Binding RefreshLocalCommand}">
                                         <PathIcon Data="{StaticResource IconRefresh}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
                                     </Button>
+                                    <Button Grid.Column="3"
+                                            Classes="pill"
+                                            Height="34"
+                                            MinHeight="34"
+                                            Padding="10,0"
+                                            IsEnabled="{Binding CanSyncLocalFolder}"
+                                            ToolTip.Tip="Sync current local folder to remote folder (missing or different-size files; prompts before deleting extra remote files)"
+                                            Command="{Binding SyncLocalFolderCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <PathIcon Data="{StaticResource IconSync}" Width="14" Height="14" Foreground="{DynamicResource PrimaryBrush}" />
+                                            <TextBlock Text="Sync" FontSize="12" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
                                 </Grid>
                             </StackPanel>
                         </Border>
 
                         <ListBox x:Name="LocalListBox"
                                  Grid.Row="1"
+                                 SelectionMode="Multiple"
                                  ItemsSource="{Binding LocalEntries}"
                                  SelectedItem="{Binding SelectedLocalEntry}"
                                  Background="Transparent"
@@ -294,6 +308,10 @@
                                     <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).LocalTransferMenuHeader}"
                                               IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalTransferable}"
                                               Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).TransferLocalEntryCommand}"
+                                              CommandParameter="{Binding #LocalListBox.SelectedItem}" />
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).LocalSyncMenuHeader}"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).CanSyncLocalMenuAction}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SyncLocalContextCommand}"
                                               CommandParameter="{Binding #LocalListBox.SelectedItem}" />
                                     <MenuItem Header="Edit"
                                               IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedLocalFile}"
@@ -421,11 +439,11 @@
                                     <TextBlock Grid.Column="1"
                                                Classes="body-sm"
                                                FontSize="11"
-                                               Text="Double Click to upload/download.  Right Click for more options."
+                                               Text="Ctrl/Shift+Click to select multiple. Double Click to transfer. Right Click for options."
                                                VerticalAlignment="Center" />
                                 </Grid>
 
-                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
                                     <Button Grid.Column="0"
                                             Classes="pill"
                                             Width="34"
@@ -454,12 +472,26 @@
                                             Command="{Binding RefreshRemoteCommand}">
                                         <PathIcon Data="{StaticResource IconRefresh}" Width="14" Height="14" Foreground="{DynamicResource OnSurfaceBrush}" />
                                     </Button>
+                                    <Button Grid.Column="3"
+                                            Classes="pill"
+                                            Height="34"
+                                            MinHeight="34"
+                                            Padding="10,0"
+                                            IsEnabled="{Binding CanSyncRemoteFolder}"
+                                            ToolTip.Tip="Sync current remote folder to local folder (missing or different-size files; prompts before deleting extra local files)"
+                                            Command="{Binding SyncRemoteFolderCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <PathIcon Data="{StaticResource IconSync}" Width="14" Height="14" Foreground="{DynamicResource PrimaryBrush}" />
+                                            <TextBlock Text="Sync" FontSize="12" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
                                 </Grid>
                             </StackPanel>
                         </Border>
 
                         <ListBox x:Name="RemoteListBox"
                                  Grid.Row="1"
+                                 SelectionMode="Multiple"
                                  ItemsSource="{Binding RemoteEntries}"
                                  SelectedItem="{Binding SelectedRemoteEntry}"
                                  Background="Transparent"
@@ -473,6 +505,10 @@
                                     <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoteTransferMenuHeader}"
                                               IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteTransferable}"
                                               Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).TransferRemoteEntryCommand}"
+                                              CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
+                                    <MenuItem Header="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).RemoteSyncMenuHeader}"
+                                              IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).CanSyncRemoteMenuAction}"
+                                              Command="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).SyncRemoteContextCommand}"
                                               CommandParameter="{Binding #RemoteListBox.SelectedItem}" />
                                     <MenuItem Header="Open Folder"
                                               IsVisible="{Binding #RootSftpView.((vm:SftpSessionViewModel)DataContext).IsSelectedRemoteDirectory}"

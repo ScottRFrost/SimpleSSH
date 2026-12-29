@@ -5,16 +5,18 @@
         CanResize="False"
         SizeToContent="WidthAndHeight"
         MinWidth="360"
-        MaxWidth="480"
+        MaxWidth="560"
         KeyDown="OnWindowKeyDown"
         FontFamily="{StaticResource UiFontFamily}"
         Background="{DynamicResource SurfaceContainerBrush}">
 
     <Border Padding="20" Background="{DynamicResource SurfaceContainerBrush}">
         <StackPanel Spacing="14">
-            <TextBlock x:Name="MessageText"
-                       TextWrapping="Wrap"
-                       FontSize="13" />
+            <ScrollViewer MaxHeight="380" VerticalScrollBarVisibility="Auto">
+                <TextBlock x:Name="MessageText"
+                           TextWrapping="Wrap"
+                           FontSize="13" />
+            </ScrollViewer>
 
             <StackPanel Orientation="Horizontal"
                         HorizontalAlignment="Right"

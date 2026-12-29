@@ -76,6 +76,8 @@ public class SshConnectionProfile : INotifyPropertyChanged
 
     public string ProxyPassword { get; set; } = string.Empty;
 
+    public Guid? JumpHostProfileId { get; set; }
+
     // ShellStream / PTY options
     public string TerminalName { get; set; } = "xterm-256color";
 
@@ -88,6 +90,39 @@ public class SshConnectionProfile : INotifyPropertyChanged
     public int TerminalHeightPixels { get; set; } = 600;
 
     public int ShellBufferSize { get; set; } = 4096;
+
+    // Terminal feature toggles
+    public bool AllowOsc52Write { get; set; } = true;
+
+    public bool AllowOsc52Read { get; set; }
+
+    public bool EnableDynamicTitle { get; set; } = true;
+
+    public bool EnableSynchronizedOutput { get; set; } = true;
+
+    public bool EnableFocusReporting { get; set; } = true;
+
+    public bool EnableKittyKeyboard { get; set; } = true;
+
+    public bool EnableHyperlinks { get; set; } = true;
+
+    public bool EnableBellAndNotifications { get; set; } = true;
+
+    public bool EnablePtyUtf8Mode { get; set; } = true;
+
+    public bool EnableTcpKeepAlive { get; set; } = true;
+
+    public bool EnableActiveConnectionProbe { get; set; } = true;
+
+    public Terminal.TerminalFeatureOptions ToTerminalFeatureOptions() => new(
+        AllowOsc52Write: AllowOsc52Write,
+        AllowOsc52Read: AllowOsc52Read,
+        EnableDynamicTitle: EnableDynamicTitle,
+        EnableSynchronizedOutput: EnableSynchronizedOutput,
+        EnableFocusReporting: EnableFocusReporting,
+        EnableKittyKeyboard: EnableKittyKeyboard,
+        EnableHyperlinks: EnableHyperlinks,
+        EnableBellAndNotifications: EnableBellAndNotifications);
 
     // Algorithms & Host Key Verification
     public List<string> EnabledEncryptions { get; set; } = [];
@@ -303,12 +338,24 @@ public class SshConnectionProfile : INotifyPropertyChanged
         ProxyPort = ProxyPort,
         ProxyUsername = ProxyUsername,
         ProxyPassword = ProxyPassword,
+        JumpHostProfileId = JumpHostProfileId,
         TerminalName = TerminalName,
         Columns = Columns,
         Rows = Rows,
         TerminalWidthPixels = TerminalWidthPixels,
         TerminalHeightPixels = TerminalHeightPixels,
         ShellBufferSize = ShellBufferSize,
+        AllowOsc52Write = AllowOsc52Write,
+        AllowOsc52Read = AllowOsc52Read,
+        EnableDynamicTitle = EnableDynamicTitle,
+        EnableSynchronizedOutput = EnableSynchronizedOutput,
+        EnableFocusReporting = EnableFocusReporting,
+        EnableKittyKeyboard = EnableKittyKeyboard,
+        EnableHyperlinks = EnableHyperlinks,
+        EnableBellAndNotifications = EnableBellAndNotifications,
+        EnablePtyUtf8Mode = EnablePtyUtf8Mode,
+        EnableTcpKeepAlive = EnableTcpKeepAlive,
+        EnableActiveConnectionProbe = EnableActiveConnectionProbe,
         EnabledEncryptions = [.. EnabledEncryptions],
         EnabledKeyExchangeAlgorithms = [.. EnabledKeyExchangeAlgorithms],
         EnabledHostKeyAlgorithms = [.. EnabledHostKeyAlgorithms],

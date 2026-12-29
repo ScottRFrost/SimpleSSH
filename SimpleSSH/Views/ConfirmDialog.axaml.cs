@@ -14,11 +14,12 @@ public partial class ConfirmDialog : Window
         InitializeComponent();
     }
 
-    public ConfirmDialog(string title, string message, string confirmButtonText, bool isDestructive) : this()
+    public ConfirmDialog(string title, string message, string confirmButtonText, bool isDestructive, string cancelButtonText = "Cancel") : this()
     {
         Title = title;
         MessageText.Text = message;
         ConfirmButton.Content = string.IsNullOrWhiteSpace(confirmButtonText) ? "Confirm" : confirmButtonText;
+        CancelButton.Content = string.IsNullOrWhiteSpace(cancelButtonText) ? "Cancel" : cancelButtonText;
         ConfirmButton.Classes.Add(isDestructive ? "danger" : "accent");
 
         Opened += (_, _) => CancelButton.Focus();

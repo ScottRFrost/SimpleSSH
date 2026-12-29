@@ -48,6 +48,16 @@ public sealed class LocalTerminalSession : IDisposable
 
     public string GetPlainText() => _buffer.GetPlainText();
 
+    public void UpdateTerminalOptions(TerminalFeatureOptions options) => _buffer.UpdateOptions(options);
+
+    public void SendOsc52ClipboardResponse(string selection, string text)
+    {
+        if (_state == SessionState.Connected)
+        {
+            WriteToPty(TerminalInputEncoder.EncodeOsc52ClipboardResponse(selection, text));
+        }
+    }
+
     public async Task StartAsync(string shellCommand, string? arguments, uint defaultCols, uint defaultRows)
     {
         await StopAsync(emitStateChange: false);

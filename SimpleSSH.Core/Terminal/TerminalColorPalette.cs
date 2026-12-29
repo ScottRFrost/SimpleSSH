@@ -39,38 +39,97 @@ public enum CellStyleFlags : ushort
     Strikethrough = 1 << 7
 }
 
+public enum CursorStyle : byte
+{
+    Default = 0,
+    BlinkingBlock = 1,
+    SteadyBlock = 2,
+    BlinkingUnderline = 3,
+    SteadyUnderline = 4,
+    BlinkingBar = 5,
+    SteadyBar = 6
+}
+
+public enum UnderlineStyle : byte
+{
+    None = 0,
+    Straight = 1,
+    Double = 2,
+    Curly = 3,
+    Dotted = 4,
+    Dashed = 5
+}
+
+public enum TerminalProgressKind : byte
+{
+    Hidden = 0,
+    Normal = 1,
+    Error = 2,
+    Indeterminate = 3,
+    Paused = 4
+}
+
+public readonly record struct TerminalProgressInfo(TerminalProgressKind Kind, int Percent);
+
+public readonly record struct TerminalSearchMatch(int VirtualRow, int StartCol, int Length);
+
+public readonly record struct TerminalHyperlinkSpan(int Row, int StartCol, int EndCol, string Uri);
+
+public sealed record TerminalFeatureOptions(
+    bool AllowOsc52Write = true,
+    bool AllowOsc52Read = false,
+    bool EnableDynamicTitle = true,
+    bool EnableSynchronizedOutput = true,
+    bool EnableFocusReporting = true,
+    bool EnableKittyKeyboard = true,
+    bool EnableHyperlinks = true,
+    bool EnableBellAndNotifications = true)
+{
+    public static readonly TerminalFeatureOptions Default = new();
+}
+
 /// <summary>
 /// Full SGR state assigned to each cell in the terminal grid.
 /// </summary>
 public readonly record struct CellAttributes(
     TerminalColorSpec Foreground,
     TerminalColorSpec Background,
-    CellStyleFlags Style)
+    CellStyleFlags Style,
+    UnderlineStyle Underline = UnderlineStyle.None,
+    TerminalColorSpec UnderlineColor = default)
 {
     public static readonly CellAttributes Default = new(
         TerminalColorSpec.Default,
         TerminalColorSpec.Default,
-        CellStyleFlags.None);
+        CellStyleFlags.None,
+        UnderlineStyle.None,
+        TerminalColorSpec.Default);
 }
 
 /// <summary>
 /// Single character cell inside the terminal buffer.
 /// </summary>
-public readonly record struct TerminalCell(int CodePoint, CellAttributes Attributes, byte Width)
+public readonly record struct TerminalCell(
+    int CodePoint,
+    CellAttributes Attributes,
+    byte Width,
+    ushort HyperlinkId = 0)
 {
-    public static readonly TerminalCell Empty = new(' ', CellAttributes.Default, 1);
+    public static readonly TerminalCell Empty = new(' ', CellAttributes.Default, 1, 0);
 
     public static TerminalCell CreateBlank(CellAttributes backgroundErasureAttributes)
     {
         var attrs = new CellAttributes(
             TerminalColorSpec.Default,
             backgroundErasureAttributes.Background,
-            CellStyleFlags.None);
-        return new TerminalCell(' ', attrs, 1);
+            CellStyleFlags.None,
+            UnderlineStyle.None,
+            TerminalColorSpec.Default);
+        return new TerminalCell(' ', attrs, 1, 0);
     }
 
-    public static TerminalCell CreateWideContinuation(CellAttributes attributes)
-        => new(' ', attributes, 0);
+    public static TerminalCell CreateWideContinuation(CellAttributes attributes, ushort hyperlinkId = 0)
+        => new(' ', attributes, 0, hyperlinkId);
 }
 
 /// <summary>
@@ -229,6 +288,19 @@ public static class TerminalColorPalette
         }
 
         return (fgRgb, bgRgb);
+    }
+
+    public static uint ResolveUnderlineRgb(CellAttributes attributes, uint fallbackFgRgb)
+    {
+        var snap = _current;
+        return attributes.UnderlineColor.Kind switch
+        {
+            CellColorKind.Indexed => snap.Palette256Rgb[attributes.UnderlineColor.Index],
+            CellColorKind.TrueColor => ((uint)attributes.UnderlineColor.R << 16)
+                                     | ((uint)attributes.UnderlineColor.G << 8)
+                                     | attributes.UnderlineColor.B,
+            _ => fallbackFgRgb
+        };
     }
 
     public static uint BlendRgb(uint fgRgb, uint bgRgb, float fgWeight)

@@ -24,6 +24,7 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
     private readonly IFilePickerService _filePickerService;
     private readonly IInteractiveAuthPrompter _authPrompter;
     private readonly IConnectionExportPrompter _connectionExportPrompter;
+    private readonly IClipboardService? _clipboardService;
     private readonly Stack<AppRoute> _navigationHistory = new();
     private bool _startupTasksTriggered;
     private bool _initialized;
@@ -38,7 +39,8 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         IConfirmationPrompter confirmationPrompter,
         IFilePickerService filePickerService,
         IInteractiveAuthPrompter authPrompter,
-        IConnectionExportPrompter connectionExportPrompter)
+        IConnectionExportPrompter connectionExportPrompter,
+        IClipboardService? clipboardService = null)
     {
         _profileStorageService = profileStorageService;
         _appSettingsService = appSettingsService;
@@ -49,8 +51,11 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         _filePickerService = filePickerService;
         _authPrompter = authPrompter;
         _connectionExportPrompter = connectionExportPrompter;
+        _clipboardService = clipboardService;
 
         _connectionManager.SetManagedKeyResolver(id => ManagedKeys.FirstOrDefault(k => k.Id == id));
+        _connectionManager.SetProfileResolver(id => SavedProfiles.FirstOrDefault(p => p.Id == id));
+        _connectionManager.SetPreventSleepEnabled(_appSettingsService.Current.PreventSleepWhileConnected);
         _connectionManager.PoolStateChanged += OnPoolStateChanged;
         _connectionManager.HostKeyFingerprintDiscovered += OnHostKeyFingerprintDiscovered;
 
@@ -179,6 +184,13 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
 
     public void NotifySettingsChanged()
     {
+        var currentSettings = _appSettingsService.Current;
+        _connectionManager.SetPreventSleepEnabled(currentSettings.PreventSleepWhileConnected);
+        foreach (var tab in Tabs)
+        {
+            tab.ApplyGlobalTerminalOptions(currentSettings);
+        }
+
         OnPropertyChanged(nameof(LocalShellSummary));
         OnPropertyChanged(nameof(LocalShellCommandDisplay));
         SettingsChanged?.Invoke(this, EventArgs.Empty);
@@ -205,6 +217,7 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
 
         _initialized = true;
         await ReloadProfilesFromStorageAsync(allowInteractiveUnlock: true);
+        _connectionManager.SetPreventSleepEnabled(_appSettingsService.Current.PreventSleepWhileConnected);
     }
 
     public void NavigateToMain()
@@ -557,7 +570,8 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
                 _connectionManager,
                 _uiDispatcher,
                 ManagedKeys,
-                _appSettingsService.Current);
+                _appSettingsService.Current,
+                _clipboardService);
         }
         else if (sourceTab is { IsPortForwardsTab: true } or { IsEditProfileTab: true })
         {
@@ -603,7 +617,8 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             _connectionManager,
             _uiDispatcher,
             ManagedKeys,
-            _appSettingsService.Current);
+            _appSettingsService.Current,
+            _clipboardService);
 
         NavigateToMain();
         localTab.ConnectionStateChanged += OnTabConnectionStateChanged;
@@ -1076,6 +1091,7 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
         foreach (var tab in Tabs)
         {
             tab.UpdateKeepAliveForProfile(profile.Id, profile.KeepAliveIntervalSeconds);
+            tab.UpdateTerminalOptionsForProfile(profile);
             if (tab.SftpSession is { } sftp &&
                 sftp.ConnectionKey.Equals(connectionKey, StringComparison.OrdinalIgnoreCase))
             {
@@ -1370,7 +1386,8 @@ public partial class MainViewModel : ObservableObject, INavigationService, IDisp
             ManagedKeys,
             NavigateToKeyManager,
             _appSettingsService.Current,
-            (title, instruction) => _profileStorageService.VerifyEncryptionPassphraseAsync(title, instruction));
+            (title, instruction) => _profileStorageService.VerifyEncryptionPassphraseAsync(title, instruction),
+            _clipboardService);
         tab.ConnectionStateChanged += OnTabConnectionStateChanged;
         return tab;
     }
