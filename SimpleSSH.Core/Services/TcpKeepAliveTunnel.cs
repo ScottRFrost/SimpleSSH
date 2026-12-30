@@ -12,14 +12,16 @@ public sealed class TcpKeepAliveTunnel : IDisposable
 {
     private readonly CancellationTokenSource _pumpCts = new();
     private readonly TcpListener _listener;
+    private readonly TcpClient _remoteClient;
     private readonly Socket _remoteSocket;
     private Socket? _localSocket;
     private int _disposed;
 
-    private TcpKeepAliveTunnel(TcpListener listener, Socket remoteSocket, int localPort)
+    private TcpKeepAliveTunnel(TcpListener listener, TcpClient remoteClient, int localPort)
     {
         _listener = listener;
-        _remoteSocket = remoteSocket;
+        _remoteClient = remoteClient;
+        _remoteSocket = remoteClient.Client;
         LocalPort = localPort;
     }
 
@@ -35,6 +37,7 @@ public sealed class TcpKeepAliveTunnel : IDisposable
         CancellationToken cancellationToken)
     {
         var remoteClient = new TcpClient();
+        TcpListener? listener = null;
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -44,19 +47,19 @@ public sealed class TcpKeepAliveTunnel : IDisposable
             }
 
             await remoteClient.ConnectAsync(targetHost, targetPort, timeoutCts.Token).ConfigureAwait(false);
-            var remoteSocket = remoteClient.Client;
-            ConfigureKeepAlive(remoteSocket, keepAliveSeconds);
+            ConfigureKeepAlive(remoteClient.Client, keepAliveSeconds);
 
-            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start(backlog: 1);
             var localPort = ((IPEndPoint)listener.LocalEndpoint).Port;
 
-            var tunnel = new TcpKeepAliveTunnel(listener, remoteSocket, localPort);
+            var tunnel = new TcpKeepAliveTunnel(listener, remoteClient, localPort);
             _ = Task.Run(() => tunnel.AcceptAndPumpAsync());
             return tunnel;
         }
         catch
         {
+            try { listener?.Stop(); } catch { }
             try { remoteClient.Dispose(); } catch { }
             throw;
         }
@@ -190,7 +193,9 @@ public sealed class TcpKeepAliveTunnel : IDisposable
 
         var local = Interlocked.Exchange(ref _localSocket, null);
         ShutdownAndDispose(local);
-        ShutdownAndDispose(_remoteSocket);
+
+        try { _remoteSocket.Shutdown(SocketShutdown.Both); } catch { }
+        try { _remoteClient.Dispose(); } catch { }
 
         try { _pumpCts.Dispose(); } catch { }
     }
